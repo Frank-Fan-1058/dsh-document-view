@@ -1,0 +1,1627 @@
+// Word editing, client half: claim `.docx` in the document preview registry with
+// a body that edits paragraph text — and now character formatting — on a
+// page-shaped canvas.
+//
+// Scope is deliberately narrow: only text and character properties of paragraphs
+// in `word/document.xml` are editable. Everything else in the package — styles,
+// images, headers, footers, numbering, themes — is written back byte for byte by
+// src/docx.mjs, so a save cannot corrupt a document it does not understand.
+// Bytes arrive through the owner's `bytes-complete` loading mode; saving goes to
+// this plugin's own Host route (index.js), which owns the workspace check, the
+// conflict token, and the atomic replace.
+//
+// A paragraph is modelled as *segments*: one per run, in order, each carrying the
+// text and the properties the user changed on top of that run's own `w:rPr`.
+// Applying bold to a selection splits segments at the selection edges; on save
+// each original run is replaced by exactly the runs that grew out of it, so
+// runs the user never touched keep their bytes (and their bookmarks stay put).
+//
+// The page view is an approximation, drawn from the package's own style table
+// (`word/styles.xml`) plus each paragraph's direct formatting. It exists so the
+// text you edit sits where it sits in the document; it never claims to be a
+// layout engine.
+
+/**
+ * Collect the paragraph edits a save should apply.
+ *
+ * Only paragraphs the scanner marked editable are considered, and only when the
+ * text actually changed — an untouched paragraph is never rewritten, which keeps
+ * the "other parts stay byte-identical" promise easy to audit.
+ * @param paragraphs - the scan result for the current package.
+ * @param values - current text, indexed like `paragraphs`.
+ * @returns `{ index, text }` edits for src/docx.mjs.
+ */
+export function collectParagraphEdits(paragraphs, values) {
+  const edits = [];
+  for (let index = 0; index < paragraphs.length; index += 1) {
+    const paragraph = paragraphs[index];
+    const value = values[index];
+    if (!paragraph || !paragraph.editable) continue;
+    if (typeof value !== 'string' || value === paragraph.text) continue;
+    edits.push({ index: paragraph.index, text: value });
+  }
+  return edits;
+}
+
+/** Word's highlight palette, as CSS colors. */
+const HIGHLIGHT_COLORS = {
+  yellow: '#fff3a3', brightGreen: '#b7f7b7', green: '#cfc', cyan: '#a9f5f5',
+  magenta: '#fbcfcf', blue: '#cfe2ff', red: '#f8c9c9', darkBlue: '#c3d0f0',
+  darkYellow: '#e6d78a', lightGray: '#f1f1f1', darkGray: '#d8d8d8', black: '#c9c9c9',
+};
+
+/** Highlight names offered by the toolbar, in Word's own vocabulary. */
+const HIGHLIGHT_CHOICES = ['yellow', 'brightGreen', 'green', 'cyan', 'magenta', 'blue', 'red', 'lightGray'];
+/** Chinese labels for the highlight dropdown (the values are OOXML `w:highlight` names). */
+const HIGHLIGHT_LABELS = {
+  yellow: '黄色', brightGreen: '亮绿', green: '绿色', cyan: '青色',
+  magenta: '洋红', blue: '蓝色', red: '红色', lightGray: '浅灰',
+};
+
+/** Text colours offered by the toolbar. */
+const COLOR_CHOICES = ['#c00000', '#e36c0a', '#808000', '#008000', '#1f6feb', '#7030a0', '#595959', '#000000'];
+
+/** Font sizes (points) offered by the toolbar; `''` means "keep the document's". */
+const SIZE_CHOICES = ['', 9, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36];
+
+const ALIGNMENTS = {
+  left: 'left', start: 'left', center: 'center', right: 'right', end: 'right',
+  both: 'justify', justify: 'justify', distribute: 'justify',
+};
+
+const STYLE_ELEMENT_ID = 'dsh-document-view-word-editor-styles';
+
+/** One stylesheet for every instance; ids are prefixed so nothing leaks into the shell. */
+function ensureWordEditorStyles() {
+  if (typeof document === 'undefined' || document.getElementById(STYLE_ELEMENT_ID) !== null) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ELEMENT_ID;
+  const css = [
+
+    '.dvw-shell { position:relative; display:flex; flex-direction:column; width:100%; height:100%; min-height:0; min-width:0; font:inherit; }',
+    // The toolbar is one row that must not wrap (user 2026-11-28: a wrapped row
+    // looked broken). Buttons keep their labels, the toolbar scrolls sideways
+    // only as a last resort, and secondary controls sit in the right menu.
+    '.dvw-bar { display:flex; align-items:center; gap:4px; padding:5px 10px; flex:none;',
+    ' font-size:12px; border-bottom:1px solid var(--dsw-alias-border-l3,#e3e3e3); min-width:0;',
+    ' overflow-x:auto; scrollbar-width:none; white-space:nowrap; }',
+    '.dvw-bar::-webkit-scrollbar { display:none; }',
+    '.dvw-bar > * { flex:none; min-width:0; }',
+    '.dvw-bar .dvw-btn, .dvw-bar .dvw-size, .dvw-bar .dvw-msg { flex-shrink:0; }',
+    '.dvw-group { display:inline-flex; align-items:center; gap:4px; flex:none; }',
+    '.dvw-sep { width:1px; height:16px; background:var(--dsw-alias-border-l3,#e0e0e0); margin:0 5px; flex:none; }',
+    '.dvw-btn { display:inline-flex; align-items:center; justify-content:center; height:24px; padding:0 9px;',
+    ' font:inherit; font-size:12px; white-space:nowrap; border-radius:5px; cursor:pointer;',
+    ' border:1px solid transparent; background:transparent; color:inherit; }',
+    '.dvw-btn:hover:not(:disabled) { background:#0000000d; }',
+    '.dvw-btn:active:not(:disabled) { background:#00000017; }',
+    '.dvw-btn:disabled { opacity:.4; cursor:default; }',
+    '.dvw-btn.is-on { color:var(--dsw-alias-state-business-primary,#2563eb); background:#2563eb1a; }',
+    '.dvw-btn.is-mark { width:25px; padding:0; font-weight:700; font-size:13px; }',
+    '.dvw-btn.is-mark.is-italic { font-style:italic; }',
+    '.dvw-btn.is-mark.is-underline { text-decoration:underline; }',
+    '.dvw-btn.is-mark.is-strike { text-decoration:line-through; }',
+    '.dvw-size { height:24px; padding:0 6px; font:inherit; font-size:12px; border-radius:5px;',
+ ' color:inherit; border:1px solid transparent; background:transparent; cursor:pointer; appearance:auto; }',
+    '.dvw-size.is-icon { max-width:76px; padding:0 4px; }',
+    // Colour is one button showing the current colour that opens a small panel: the
+    // row of eight inline swatches ate a third of the toolbar and forced it to wrap
+    // (user 2026-11-27, comparing against SuperDoc's toolbar).
+    '.dvw-pop { position:relative; display:inline-flex; }',
+    '.dvw-color-letter { font-weight:700; line-height:1; border-bottom:3px solid #000; padding-bottom:1px; }',
+    '.dvw-panel { position:absolute; top:26px; left:0; z-index:20; display:flex; flex-wrap:wrap; gap:4px;',
+    ' width:132px; padding:6px; border-radius:8px; background:var(--dsw-alias-bg-base,#fff);',
+    ' box-shadow:0 4px 16px #00000029, 0 0 0 1px #00000012; }',
+    '.dvw-swatch { width:14px; height:14px; padding:0; border-radius:3px; cursor:pointer; border:1px solid #0000001f; }',
+    '.dvw-swatch.is-on { box-shadow:0 0 0 2px #2563eb66; }',
+    '.dvw-msg { margin-left:auto; min-width:0; max-width:260px; padding-left:10px; font-size:11px;',
+    ' color:var(--dsw-alias-label-tertiary,#8a8f98); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+    '.dvw-banner { flex:none; padding:6px 10px; font-size:12px; background:#fff6e5; color:#8a5a00;',
+    ' border-bottom:1px solid #f0d9a8; }',
+    '.dvw-banner.is-error { background:#fdecec; color:#9b1c1c; border-bottom-color:#f3c2c2; }',
+    '.dvw-scroll { flex:1; min-height:0; overflow:auto; padding:14px 16px 24px; background:#e9ecf1; }',
+    '.dvw-fit { margin:0 auto; flex:none; }',
+    '.dvw-sheet { display:flex; flex-direction:column; align-items:flex-start; gap:14px;',
+    ' width:max-content; transform-origin:top left; }',
+    '.dvw-page { flex:none; background:#fff; border-radius:2px;',
+    ' box-shadow:0 1px 2px #00000014, 0 6px 18px #00000012; color:#1f2328; }',
+    '.dvw-p { position:relative; outline:none; white-space:pre-wrap; word-break:break-word; border-radius:3px;',
+    ' padding:1px 3px; transition:background .12s ease; }',
+    '.dvw-p:empty::after { content:"\\200b"; }',
+    '.dvw-p[contenteditable="true"]:hover { background:#00000008; }',
+    '.dvw-p[contenteditable="true"]:focus { background:#2563eb0f; box-shadow:inset 0 0 0 1px #2563eb33; }',
+    '.dvw-p.is-edited { background:#fff8c5; box-shadow:inset 2px 0 0 #f0b429; }',
+    '.dvw-p.is-locked { color:var(--dsw-alias-label-tertiary,#8a8f98); box-shadow:inset 2px 0 0 #d5d9e0; }',
+    '.dvw-lock { font-size:10px; color:var(--dsw-alias-label-quaternary,#a4a9b1); background:#00000008;',
+    ' border-radius:4px; padding:0 4px; margin-left:6px; cursor:help; user-select:none; }',
+    '.dvw-skip { font-size:11px; color:var(--dsw-alias-label-quaternary,#a4a9b1); padding:2px 3px; }',
+    '.dvw-table { border-collapse:collapse; width:100%; table-layout:fixed; margin:2px 0; }',
+    '.dvw-td { border:1px solid #c6ccd5; padding:1px 6px; vertical-align:top; }',
+    '.dvw-foot { flex:none; padding:4px 10px; font-size:11px;',
+    ' color:var(--dsw-alias-label-tertiary,#8a8f98); border-top:1px solid var(--dsw-alias-border-l3,#e3e3e3); }',
+    // Marks mirror the PDF flow: an annotated paragraph gets a soft tint and a
+    // numbered chip in the margin. The chip is a CSS pseudo-element on purpose —
+    // anything inserted into a `contentEditable` paragraph is part of the text and
+    // would be picked up by the next save.
+    // Only the annotated characters get the highlight (user 2026-11-28: marking
+    // a few words lit up the whole paragraph).
+    '.dvw-p.is-annotated { box-shadow:inset 2px 0 0 #f0a020; }',
+    '.dvw-p .dvw-marked { background:#ffe9a8; box-shadow:0 0 0 1px #f0a02055; border-radius:2px; }',
+    '.dvw-p.is-locked .dvw-marked { background:#ffe9a8; }',
+    '.dvw-p[data-anno]::after { content:attr(data-anno); position:absolute; left:-18px; top:2px;',
+    ' min-width:12px; padding:0 3px; border-radius:7px; background:#f0a020; color:#fff;',
+    ' font-size:9px; line-height:13px; text-align:center; user-select:none; }',
+    // The selection bubble floats over the page at the selection, exactly like
+    // the PDF annotations. It is positioned against the panel root (see
+    // `floatingStyle`) rather than the viewport: an ancestor with a CSS
+    // transform would silently re-base `position: fixed`.
+    '.dvw-bubble { position:absolute; z-index:30; display:flex; gap:4px; padding:4px; background:var(--dsw-alias-bg-base,#fff); border:1px solid var(--dsw-alias-border-l3,#e3e3e3); border-radius:7px; box-shadow:0 4px 14px #0000001f; }',
+    '.dvw-bubble .dvw-btn { height:22px; padding:0 8px; }',
+    // The floating draft / list panel (user 2026-11-28: 「样式也要优化，使用体验不好」):
+    // compact card with a header chip, a quote chip and a focused textarea.
+    '.dvw-anno { position:absolute; top:26px; right:0; z-index:20; display:flex; flex-direction:column; gap:6px;',
+    ' width:280px; padding:10px; border-radius:10px; background:var(--dsw-alias-bg-base,#fff); font-size:12px;',
+    ' box-shadow:0 8px 24px #0000002b, 0 0 0 1px #00000012; }',
+    '.dvw-anno-float { top:0; right:0; }',
+    '.dvw-anno.is-float { position:absolute; top:auto; right:auto; z-index:30; }',
+    '.dvw-anno-head { display:flex; align-items:center; gap:6px; font-weight:600; }',
+    '.dvw-anno-chip { flex:none; border-radius:8px; padding:0 7px; background:#f0a020; color:#fff; font-size:10px; line-height:16px; }',
+    '.dvw-anno-chip.is-del { background:#c0392b; }',
+    '.dvw-anno-quote { max-height:44px; overflow:auto; padding:4px 6px; border-radius:6px;',
+    ' background:#f6f7f9; color:#475569; }',
+    '.dvw-anno textarea { width:100%; height:52px; resize:vertical; padding:5px 6px; font:inherit; font-size:12px;',
+    ' line-height:1.4; border:1px solid var(--dsw-alias-border-l3,#d5d9e0); border-radius:6px;',
+    ' background:transparent; color:inherit; }',
+    '.dvw-anno textarea:focus { outline:none; border-color:#2563eb66; box-shadow:0 0 0 2px #2563eb1a; }',
+    '.dvw-anno-list { display:flex; flex-direction:column; max-height:200px; overflow:auto; margin:0 -2px; }',
+    '.dvw-anno-row { padding:6px 2px; border-top:1px solid var(--dsw-alias-border-l3,#eef0f3);',
+    ' display:flex; flex-direction:column; gap:3px; }',
+    '.dvw-anno-row.is-sent { opacity:.55; }',
+    '.dvw-anno-title { display:flex; align-items:center; gap:6px; font-weight:600; }',
+    '.dvw-anno-note { color:var(--dsw-alias-label-tertiary,#64748b); }',
+    '.dvw-anno-foot { display:flex; align-items:center; justify-content:flex-end; gap:6px; }',
+    '.dvw-anno-foot .dvw-btn { height:22px; padding:0 8px; }',
+  ].join('\n');
+  style.textContent = css;
+  document.head.appendChild(style);
+  // Self-check: a browser drops every rule after a malformed one, so a mismatch
+  // here means the shipped stylesheet is broken — log it instead of failing
+  // silently (user 2026-11-28 saw half a stylesheet load).
+  try {
+    const applied = style.sheet !== null ? style.sheet.cssRules.length : -1;
+    const expected = css.split('}').filter(part => part.includes('{')).length;
+    if (applied >= 0 && applied !== expected) {
+      console.warn('[dsh-document-view] word editor stylesheet parsed ' + applied
+        + ' rules but shipped ' + expected + '; a rule was dropped. First bytes: '
+        + css.slice(0, 200));
+    }
+  } catch { /* cssRules may be unavailable; never break the editor for a log */ }
+}
+
+/** Points to CSS pixels at 96 dpi. */
+const pt = value => Math.round(value * 4 / 3 * 100) / 100;
+
+/** Twips (1/1440 inch) to CSS pixels at 96 dpi. */
+const twips = value => (Number.isFinite(value) ? value / 15 : 0);
+
+const cloneSegment = segment => ({
+  text: segment.text,
+  source: segment.source,
+  format: segment.format,
+  overrides: { ...segment.overrides },
+});
+
+const sameOverrides = (left, right) => {
+  const a = Object.keys(left);
+  const b = Object.keys(right);
+  if (a.length !== b.length) return false;
+  for (const key of a) if (left[key] !== right[key]) return false;
+  return true;
+};
+
+/**
+ * Merge neighbouring segments that say exactly the same thing.
+ * @param segments - segment list, in paragraph order.
+ */
+export function mergeSegments(segments) {
+  const output = [];
+  for (const segment of segments) {
+    if (segment.text === '') continue;
+    const last = output[output.length - 1];
+    if (last !== undefined && last.source === segment.source
+      && sameOverrides(last.overrides, segment.overrides)
+      && JSON.stringify(last.format ?? {}) === JSON.stringify(segment.format ?? {})) {
+      last.text += segment.text;
+      continue;
+    }
+    output.push(cloneSegment(segment));
+  }
+  return output;
+}
+
+/**
+ * Apply character properties to a character range of one paragraph.
+ *
+ * Segments are split at the range edges, the patch is merged into the covered
+ * parts, and neighbours that end up identical are merged back. A collapsed range
+ * (a plain caret) patches the segment the caret sits in, which is what "click
+ * into a word and press bold" should mean.
+ * @param segments - the paragraph's segments.
+ * @param start - selection start, as a character offset in the paragraph.
+ * @param end - selection end, as a character offset in the paragraph.
+ * @param patch - `{ bold?, italic?, underline?, strike?, size?, color?, highlight? }`.
+ */
+export function patchSegments(segments, start, end, patch) {
+  const from = Math.max(0, Math.min(start, end));
+  const to = Math.max(start, end);
+  const output = [];
+  let cursor = 0;
+  let collapsedTarget = -1;
+  if (from === to) {
+    // A collapsed caret has no text of its own: it formats the run the caret sits
+    // in, and at a run boundary that means the run starting there (the next
+    // character), the same way Word applies the caret's format.
+    segments.forEach((segment, index) => {
+      if (cursor <= from) collapsedTarget = index;
+      cursor += segment.text.length;
+    });
+  }
+  cursor = 0;
+  segments.forEach((segment, index) => {
+    const segmentStart = cursor;
+    const segmentEnd = cursor + segment.text.length;
+    cursor = segmentEnd;
+    if (from === to) {
+      if (index === collapsedTarget) {
+        output.push({ ...cloneSegment(segment), overrides: { ...segment.overrides, ...patch } });
+      } else {
+        output.push(cloneSegment(segment));
+      }
+      return;
+    }
+    const overlaps = segmentStart < to && segmentEnd > from;
+    if (!overlaps) {
+      output.push(cloneSegment(segment));
+      return;
+    }
+    const localStart = Math.max(0, from - segmentStart);
+    const localEnd = Math.min(segment.text.length, to - segmentStart);
+    if (localStart > 0) output.push({ ...cloneSegment(segment), text: segment.text.slice(0, localStart) });
+    output.push({
+      ...cloneSegment(segment),
+      text: segment.text.slice(localStart, localEnd),
+      overrides: { ...segment.overrides, ...patch },
+    });
+    if (localEnd < segment.text.length) {
+      output.push({ ...cloneSegment(segment), text: segment.text.slice(localEnd) });
+    }
+  });
+  return mergeSegments(output);
+}
+
+/**
+ * Insert plain text over a character range of one paragraph.
+ *
+ * Used by paste: the text lands in the segment under the caret and keeps that
+ * run's own `w:rPr`, so pasting inside a heading does not strip the heading's
+ * character formatting.
+ * @param segments - the paragraph's segments.
+ * @param start - range start, as a character offset.
+ * @param end - range end, as a character offset.
+ * @param text - the pasted plain text.
+ */
+export function insertText(segments, start, end, text) {
+  const from = Math.max(0, Math.min(start, end));
+  const to = Math.max(start, end);
+  const output = [];
+  let cursor = 0;
+  let inserted = false;
+  for (const segment of segments) {
+    const segmentStart = cursor;
+    const segmentEnd = cursor + segment.text.length;
+    cursor = segmentEnd;
+    if (to < segmentStart || from > segmentEnd || (from === to && (from < segmentStart || from > segmentEnd))) {
+      output.push(cloneSegment(segment));
+      continue;
+    }
+    const localStart = Math.max(0, from - segmentStart);
+    const localEnd = Math.min(segment.text.length, to - segmentStart);
+    const head = segment.text.slice(0, localStart);
+    const tail = segment.text.slice(localEnd);
+    if (head !== '') output.push({ ...cloneSegment(segment), text: head });
+    if (!inserted) {
+      output.push({ ...cloneSegment(segment), text });
+      inserted = true;
+    }
+    if (tail !== '') output.push({ ...cloneSegment(segment), text: tail });
+  }
+  if (!inserted) {
+    const last = segments[segments.length - 1];
+    output.push({
+      text,
+      source: last === undefined ? undefined : last.source,
+      format: last === undefined ? {} : last.format,
+      overrides: last === undefined ? {} : { ...last.overrides },
+    });
+  }
+  return mergeSegments(output);
+}
+
+/**
+ * The segments a paragraph starts life with: one per text run.
+ * @param paragraph - a paragraph from the scanner.
+ */
+export function segmentsOfParagraph(paragraph) {
+  return mergeSegments((paragraph.segments ?? []).map((segment, index) => ({
+    text: segment.text,
+    source: index,
+    format: segment.format ?? {},
+    overrides: {},
+  })));
+}
+
+/** The runs payload a save sends for one paragraph. */
+export function runsFromSegments(segments) {
+  return segments.map(segment => {
+    const run = { text: segment.text, source: segment.source };
+    if (segment.overrides !== undefined && Object.keys(segment.overrides).length > 0) {
+      run.overrides = { ...segment.overrides };
+    }
+    return run;
+  });
+}
+
+/** True when nothing about this paragraph differs from what is on disk. */
+export function sameSegments(baseline, segments) {
+  if (baseline.length !== segments.length) return false;
+  for (let index = 0; index < baseline.length; index += 1) {
+    if (baseline[index].text !== segments[index].text) return false;
+    if (baseline[index].source !== segments[index].source) return false;
+    if (Object.keys(segments[index].overrides).length > 0) return false;
+  }
+  return true;
+}
+
+/** Character offset of a DOM position inside one paragraph element. */
+/**
+ * Where a floating panel goes for a selection box. Coordinates are relative to
+ * the panel root (`anchor` = its bounding box) and the box is clamped inside it:
+ * `position: fixed` would be re-based by any transformed ancestor, and the page
+ * itself is scaled, so viewport coordinates are not safe here.
+ */
+function floatingStyle(rect, width, height, anchor) {
+  if (rect === undefined) return { top: 0, left: 0 };
+  const width_ = anchor === undefined ? 0 : anchor.width;
+  const height_ = anchor === undefined ? 0 : anchor.height;
+  const boxLeft = anchor === undefined ? 0 : anchor.left;
+  const boxTop = anchor === undefined ? 0 : anchor.top;
+  const left = Math.min(Math.max(8, rect.left - boxLeft), Math.max(8, width_ - width - 8));
+  const top = Math.min(Math.max(8, rect.bottom - boxTop + 6), Math.max(8, height_ - height - 8));
+  return { top: Math.round(top), left: Math.round(left) };
+}
+
+function textOffset(root, node, offset) {
+  let total = 0;
+  let value;
+  let found = false;
+  const visit = element => {
+    if (found) return;
+    if (element.nodeType === 3) {
+      if (element === node) { value = total + offset; found = true; return; }
+      total += element.nodeValue.length;
+      return;
+    }
+    if (element === node) {
+      for (let index = 0; index < offset && index < element.childNodes.length; index += 1) {
+        total += element.childNodes[index].textContent.length;
+      }
+      value = total;
+      found = true;
+      return;
+    }
+    for (const child of element.childNodes) visit(child);
+  };
+  visit(root);
+  return found ? value : undefined;
+}
+
+/** Put the caret (or a selection) back at character offsets inside one paragraph. */
+function placeCaret(root, start, end) {
+  if (typeof window === 'undefined' || window.getSelection === undefined) return;
+  const selection = window.getSelection();
+  if (selection === null) return;
+  const range = document.createRange();
+  let total = 0;
+  let startNode;
+  let startOffset;
+  let endNode;
+  let endOffset;
+  const visit = element => {
+    for (const child of element.childNodes) {
+      if (child.nodeType === 3) {
+        const length = child.nodeValue.length;
+        if (startNode === undefined && start <= total + length) {
+          startNode = child;
+          startOffset = Math.max(0, start - total);
+        }
+        if (endNode === undefined && end <= total + length) {
+          endNode = child;
+          endOffset = Math.max(0, end - total);
+        }
+        total += length;
+      } else if (child.nodeType === 1) {
+        visit(child);
+      }
+    }
+  };
+  visit(root);
+  if (startNode === undefined) {
+    range.selectNodeContents(root);
+    range.collapse(false);
+  } else {
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode ?? startNode, endOffset ?? startOffset);
+  }
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/** Read a paragraph element back into segments, keeping each piece's origin. */
+/** True when the rendered spans are exactly one span per segment, in order. */
+export function domMirrorsSegments(spans, segments) {
+  if (spans.length !== segments.length) return false;
+  for (let index = 0; index < spans.length; index += 1) {
+    if (spans[index].textContent !== segments[index].text) return false;
+  }
+  return true;
+}
+
+function readSegments(node, previous) {
+  const output = [];
+  let inherit = previous.length > 0 ? previous[0] : { source: undefined, format: {}, overrides: {} };
+  const push = (text, base) => {
+    if (text === '') return;
+    const last = output[output.length - 1];
+    if (last !== undefined && last.source === base.source && sameOverrides(last.overrides, base.overrides)) {
+      last.text += text;
+      return;
+    }
+    output.push({ text, source: base.source, format: base.format, overrides: { ...base.overrides } });
+  };
+  for (const child of node.childNodes) {
+    if (child.nodeType === 3) {
+      push(child.nodeValue ?? '', inherit);
+      continue;
+    }
+    if (child.nodeType !== 1) continue;
+    if (child.tagName === 'BR') continue;
+    const marked = child.getAttribute('data-seg');
+    if (marked !== null && previous[Number(marked)] !== undefined) {
+      inherit = previous[Number(marked)];
+      push(child.textContent ?? '', inherit);
+      continue;
+    }
+    push(child.textContent ?? '', inherit);
+  }
+  return output;
+}
+
+/**
+ * Build the document body component from the host's React copy.
+ *
+ * The panel draws the document as a page: paragraph text is edited in place, in
+ * the size/weight/colour the package declares, with tables rebuilt as tables and
+ * paragraphs the scanner refused shown as locked (with the reason on hover).
+ * @param React - the `react` module handed to this bundle.
+ * @returns the component registered under {@link DOCX_EDITOR_ID}.
+ */
+export function createWordEditorBody(React, options) {
+  const { useCallback, useEffect, useRef, useState } = React;
+  const h = React.createElement;
+  // Supplied by `installWordEditor`: the sessions service, used only when the
+  // reader submits annotations to the conversation. Optional, inject-free.
+  const sessionService = options && typeof options.sessionService === 'function' ? options.sessionService : undefined;
+
+  return function WordEditorBody(props) {
+    const { content, resourceAddress } = props;
+    const target = parseFileTarget(resourceAddress);
+    const path = target ? target.path : '';
+    const bytes = content && content.kind === 'bytes' ? content.data : undefined;
+    const oversized = bytes !== undefined && bytes.length > DOCX_MAX_BYTES;
+
+    const [state, setState] = useState({
+      status: 'loading', paragraphs: [], blocked: undefined, reason: undefined,
+      styles: undefined, defaults: undefined, page: undefined, loadId: 0,
+    });
+    const [dirty, setDirty] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [message, setMessage] = useState('');
+    const [showLocked, setShowLocked] = useState(true);
+    const [fitWidth, setFitWidth] = useState(true);
+    const [zoom, setZoom] = useState(1);
+    const [sheetSize, setSheetSize] = useState({ width: 0, height: 0 });
+    const [caret, setCaret] = useState(undefined);
+    // The colour palette is a popover instead of eight inline swatches: the row of
+    // swatches ate a third of the toolbar and made it wrap (user 2026-11-27, comparing
+    // against SuperDoc's toolbar).
+    const [palette, setPalette] = useState(false);
+    // Annotations live in the same per-file store the PDF / Markdown layer uses,
+    // so a file's marks follow it whichever surface made them.
+    const [marks, setMarks] = useState([]);
+    const [markPanel, setMarkPanel] = useState(false);
+    const [selection, setSelection] = useState(undefined);
+    // The live selection range, kept so the floating bubble can follow its box
+    // while the page scrolls or the panel is resized.
+    const rangeRef = useRef(null);
+    // The panel root doubles as the coordinate anchor for the floating bubble.
+    const root = useRef(null);
+    const [markDraft, setMarkDraft] = useState(undefined);
+    const [submitting, setSubmitting] = useState(false);
+
+    const base = useRef({ bytes: undefined });
+    const drafts = useRef(new Map());
+    const edited = useRef(new Set());
+    const dirtyRef = useRef(false);
+    const scroll = useRef(null);
+    const sheet = useRef(null);
+    const editedBadge = useRef(null);
+    const caretRef = useRef(undefined);
+    const pendingCaret = useRef(undefined);
+    const composing = useRef(false);
+    const bookRef = useRef(null);
+
+    const wordBook = useCallback(() => {
+      if (bookRef.current === null) {
+        let storage;
+        try { storage = window.localStorage; } catch { /* private mode: marks stay in memory only */ }
+        bookRef.current = annotationBook(storage);
+      }
+      return bookRef.current;
+    }, []);
+
+    const refreshMarks = useCallback(() => {
+      setMarks(path === '' ? [] : wordBook().items(path));
+    }, [path, wordBook]);
+
+    // The marks entry lives in the tab header (top-right), rendered by the
+    // collaboration layer for consistency with the PDF flow (user 2026-11-28):
+    // this component only keeps the panel; the header button talks to us via
+    // window CustomEvents so neither module needs the other's internals.
+    useEffect(() => {
+      const onToggle = event => {
+        // Only respond to the button of THIS tab's session (bug-hunt finding 2).
+        if (event?.detail?.sessionId !== undefined && event.detail.sessionId !== target.sessionId) return;
+        setMarkPanel(value => !value);
+        refreshMarks();
+      };
+      window.addEventListener('dsh-document-view:toggle-marks', onToggle);
+      return () => window.removeEventListener('dsh-document-view:toggle-marks', onToggle);
+    }, [refreshMarks, target.sessionId]);
+    useEffect(() => {
+      const broadcast = value => window.dispatchEvent(new CustomEvent('dsh-document-view:marks', { detail: { count: value } }));
+      broadcast(marks.length);
+      return () => broadcast(0);
+    }, [marks.length]);
+
+    useEffect(() => { refreshMarks(); }, [refreshMarks, state.loadId]);
+
+    useEffect(() => {
+      ensureWordEditorStyles();
+    }, []);
+
+    // Open the package whenever a new buffer arrives. A reload of the same file
+    // replaces the page only when nothing is unsaved; an edit in progress is
+    // never thrown away by a background refresh.
+    useEffect(() => {
+      if (bytes === undefined || oversized) {
+        setState(current => ({ ...current, status: oversized ? 'oversized' : 'loading', paragraphs: [] }));
+        return undefined;
+      }
+      if (dirtyRef.current) return undefined;
+      let cancelled = false;
+      readDocx(bytes)
+        .then(document => {
+          if (cancelled) return;
+          drafts.current = new Map();
+          edited.current = new Set();
+          dirtyRef.current = false;
+          setDirty(false);
+          setMessage('');
+          base.current = { bytes };
+          setState(current => ({
+            status: 'ready',
+            paragraphs: document.paragraphs,
+            blocked: document.blocked,
+            reason: undefined,
+            styles: document.styles,
+            defaults: document.defaults,
+            theme: document.theme,
+            page: document.page,
+            loadId: current.loadId + 1,
+          }));
+        })
+        .catch(error => {
+          if (cancelled) return;
+          setState(current => ({
+            ...current,
+            status: 'error',
+            paragraphs: [],
+            reason: error && error.message ? error.message : String(error),
+          }));
+        });
+      return () => { cancelled = true; };
+    }, [bytes, oversized]);
+
+    const paragraphs = state.paragraphs;
+    const page = state.page ?? {
+      widthTwips: 11906, heightTwips: 16838,
+      marginTop: 1440, marginRight: 1440, marginBottom: 1440, marginLeft: 1440,
+    };
+    const pageWidth = twips(page.landscape ? page.heightTwips : page.widthTwips);
+    const editableCount = paragraphs.filter(paragraph => paragraph.editable).length;
+
+    // Measure the sheet as laid out (no transform in play), then scale it into
+    // the panel: the sheet keeps the document's own line breaks, the spacer
+    // `.dvw-fit` reserves the scaled size so scrolling stays exact, and a panel
+    // resize is picked up by the observers instead of by a page-width guess.
+    useEffect(() => {
+      const node = sheet.current;
+      if (node === null) return undefined;
+      const measure = () => {
+        const width = node.offsetWidth;
+        const height = node.offsetHeight;
+        setSheetSize(current => current.width === width && current.height === height
+          ? current
+          : { width, height });
+      };
+      measure();
+      if (typeof ResizeObserver === 'function') {
+        const observer = new ResizeObserver(measure);
+        observer.observe(node);
+        return () => observer.disconnect();
+      }
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }, [state.status, state.loadId, showLocked, path]);
+
+    useEffect(() => {
+      if (!fitWidth) { setZoom(1); return undefined; }
+      const node = scroll.current;
+      if (node === null) return undefined;
+      const update = () => {
+        // Leave a strip of desk on each side so the paper's edge stays
+        // visible; a sheet that exactly fills the panel reads as a white band.
+        const available = node.clientWidth - 32 - 24;
+        if (available <= 0 || sheetSize.width <= 0) return;
+        setZoom(Math.min(1, Math.max(0.3, Math.round(available / sheetSize.width * 1000) / 1000)));
+      };
+      update();
+      if (typeof ResizeObserver === 'function') {
+        const observer = new ResizeObserver(update);
+        observer.observe(node);
+        return () => observer.disconnect();
+      }
+      window.addEventListener('resize', update);
+      return () => window.removeEventListener('resize', update);
+    }, [fitWidth, sheetSize.width, state.status, state.loadId]);
+
+    /** The resolved look of one segment, with the user's overrides on top. */
+    const runOf = useCallback((paragraph, segment) => {
+      const resolved = resolveFormat(state.styles, state.defaults, { ...paragraph.format, run: segment.format });
+      return { ...(resolved.run ?? {}), ...segment.overrides };
+    }, [state.defaults, state.styles]);
+
+    /** The look of one paragraph block (spacing, alignment, indents). */
+    const formatOf = useCallback(paragraph => {
+      const resolved = resolveFormat(state.styles, state.defaults, paragraph.format);
+      const run = resolved.run ?? {};
+      const decorations = [];
+      if (run.underline) decorations.push('underline');
+      if (run.strike) decorations.push('line-through');
+      const before = twips(resolved.spacingBefore ?? 0);
+      const after = twips(resolved.spacingAfter ?? 0);
+      const style = {
+        fontSize: pt(run.size ?? 11),
+        fontWeight: run.bold ? 600 : 400,
+        fontStyle: run.italic ? 'italic' : 'normal',
+        textDecoration: decorations.length > 0 ? decorations.join(' ') : 'none',
+        textAlign: ALIGNMENTS[resolved.align] ?? 'left',
+        // Only Word's own numbers: `w:spacing/@w:before|@w:after` (twips) and
+        // `@w:line` (single-spacing multiple, 240 = single). Inventing a fallback
+        // gap made every paragraph — and every table cell — taller than Word
+        // renders it (user 2026-11-27: 「word内容的排版读取展示」差距还是蛮大的);
+        // a document that specifies no spacing really is glued together.
+        marginTop: before,
+        marginBottom: after,
+        lineHeight: Number.isFinite(resolved.lineHeight) ? resolved.lineHeight : 1.15,
+      };
+      if (run.color !== undefined) style.color = run.color;
+      if (run.font !== undefined) style.fontFamily = '"' + String(run.font).replace(/"/g, '') + '", inherit';
+      if (run.highlight !== undefined && HIGHLIGHT_COLORS[run.highlight] !== undefined) {
+        style.backgroundColor = HIGHLIGHT_COLORS[run.highlight];
+      }
+      if (Number.isFinite(resolved.indentLeft)) style.marginLeft = twips(resolved.indentLeft);
+      if (Number.isFinite(resolved.indentFirstLine)) style.textIndent = twips(resolved.indentFirstLine);
+      if (Number.isFinite(resolved.numberingLevel) || resolved.numbering === true) style.paddingLeft = 4;
+      return style;
+    }, [state.defaults, state.styles]);
+
+    /** The inline look of one segment. */
+    const segmentStyle = useCallback((paragraph, segment) => {
+      const run = runOf(paragraph, segment);
+      const decorations = [];
+      if (run.underline) decorations.push('underline');
+      if (run.strike) decorations.push('line-through');
+      const style = {
+        fontWeight: run.bold ? 600 : 400,
+        fontStyle: run.italic ? 'italic' : 'normal',
+        textDecoration: decorations.length > 0 ? decorations.join(' ') : 'none',
+      };
+      if (run.size !== undefined) style.fontSize = pt(run.size);
+      if (run.color !== undefined) style.color = run.color;
+      if (run.font !== undefined) style.fontFamily = '"' + String(run.font).replace(/"/g, '') + '", inherit';
+      if (run.highlight !== undefined && HIGHLIGHT_COLORS[run.highlight] !== undefined) {
+        style.backgroundColor = HIGHLIGHT_COLORS[run.highlight];
+      }
+      return style;
+    }, [runOf]);
+
+    /** The draft for one paragraph: what the page shows and what a save writes. */
+    const draftOf = useCallback((paragraph, index) => {
+      let draft = drafts.current.get(index);
+      if (draft === undefined) {
+        draft = { segments: segmentsOfParagraph(paragraph), version: 0 };
+        drafts.current.set(index, draft);
+      }
+      return draft;
+    }, []);
+
+    const refreshBadge = useCallback(() => {
+      if (editedBadge.current !== null) {
+        editedBadge.current.textContent = edited.current.size > 0
+          ? edited.current.size + ' 处改动未保存' : '未改动';
+      }
+      const nextDirty = edited.current.size > 0;
+      if (nextDirty !== dirtyRef.current) {
+        dirtyRef.current = nextDirty;
+        setDirty(nextDirty);
+      }
+    }, []);
+
+    const markEdited = useCallback((paragraph, index, segments) => {
+      const baseline = segmentsOfParagraph(paragraph);
+      const node = scroll.current === null ? null : scroll.current.querySelector('[data-dvw-index="' + index + '"]');
+      if (sameSegments(baseline, segments)) {
+        edited.current.delete(index);
+        if (node !== null) node.classList.remove('is-edited');
+      } else {
+        edited.current.add(index);
+        if (node !== null) node.classList.add('is-edited');
+      }
+      refreshBadge();
+    }, [refreshBadge]);
+
+    /**
+     * Read the paragraph back into the model and hand the DOM back to React when
+     * it no longer mirrors the model.
+     *
+     * The browser rewrites those spans on its own while typing: a span that went
+     * empty disappears, two neighbours get merged, one gets split. Leaving the DOM
+     * alone after such a change would leave every `data-seg` pointing at the wrong
+     * segment — the caret looks like it jumps on the next Backspace and a save
+     * would move text between runs. So compare, and re-render when they disagree.
+     */
+    const reconcile = useCallback((node, paragraph, index, force) => {
+      const draft = draftOf(paragraph, index);
+      const selection = window.getSelection();
+      const anchor = selection !== null && selection.anchorNode !== null && node.contains(selection.anchorNode)
+        ? textOffset(node, selection.anchorNode, selection.anchorOffset)
+        : undefined;
+      const next = readSegments(node, draft.segments);
+      draft.segments = next;
+      markEdited(paragraph, index, next);
+      if (!force && domMirrorsSegments(node.querySelectorAll('[data-seg]'), next)) return;
+      draft.version += 1;
+      if (anchor !== undefined) pendingCaret.current = { index, start: anchor, end: anchor, collapsed: true };
+      setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
+    }, [draftOf, markEdited]);
+
+    const onInput = useCallback((paragraph, index) => event => {
+      // An IME (Chinese, Japanese, …) owns the DOM until the composition ends:
+      // re-rendering mid-composition throws the composition away.
+      if (event.isComposing === true || composing.current) {
+        const draft = draftOf(paragraph, index);
+        const next = readSegments(event.currentTarget, draft.segments);
+        draft.segments = next;
+        markEdited(paragraph, index, next);
+        return;
+      }
+      reconcile(event.currentTarget, paragraph, index, false);
+    }, [draftOf, markEdited, reconcile]);
+
+    const onCompositionEnd = useCallback((paragraph, index) => event => {
+      composing.current = false;
+      reconcile(event.currentTarget, paragraph, index, true);
+    }, [reconcile]);
+
+    /** Track where the caret is, so the toolbar can show and change the format. */
+    useEffect(() => {
+      if (state.status !== 'ready') return undefined;
+      const onSelectionChange = () => {
+        const node = scroll.current;
+        if (node === null) return undefined;
+        const selection = window.getSelection();
+        if (selection === null || selection.rangeCount === 0) { caretRef.current = undefined; setCaret(undefined); return undefined; }
+        const range = selection.getRangeAt(0);
+        let element = range.startContainer;
+        while (element !== null && element.nodeType !== 1) element = element.parentNode;
+        const host = element === null ? null : element.closest('.dvw-p[data-dvw-index]');
+        if (host === null || !node.contains(host)) { caretRef.current = undefined; setCaret(undefined); return undefined; }
+        const index = Number(host.getAttribute('data-dvw-index'));
+        const start = textOffset(host, range.startContainer, range.startOffset);
+        const end = textOffset(host, range.endContainer, range.endOffset);
+        if (start === undefined || end === undefined) { caretRef.current = undefined; setCaret(undefined); return undefined; }
+        const paragraph = paragraphs[index];
+        if (paragraph === undefined) { caretRef.current = undefined; setCaret(undefined); return undefined; }
+        const draft = draftOf(paragraph, index);
+        const info = { index, start, end, run: runOf(paragraph, segmentAt(draft.segments, start, end)) };
+        caretRef.current = info;
+        setCaret(info);
+      };
+      document.addEventListener('selectionchange', onSelectionChange);
+      return () => document.removeEventListener('selectionchange', onSelectionChange);
+    }, [draftOf, paragraphs, runOf, state.status]);
+
+    // After the model changed, put the caret back where the user had it: the
+    // paragraph is re-created (new key) so React owns its children again.
+    useEffect(() => {
+      const pending = pendingCaret.current;
+      if (pending === undefined) return;
+      pendingCaret.current = undefined;
+      const node = scroll.current;
+      if (node === null) return;
+      const host = node.querySelector('.dvw-p[data-dvw-index="' + pending.index + '"]');
+      if (host === null) return;
+      host.focus();
+      if (pending.collapsed) {
+        placeCaret(host, pending.end, pending.end);
+      } else {
+        placeCaret(host, pending.start, pending.end);
+      }
+    });
+
+    /** Apply one patch to the current selection (or to the current segment). */
+    const applyPatch = useCallback(patch => {
+      const info = caretRef.current;
+      if (info === undefined || !target) {
+        setMessage('先把光标放到要改的文字里');
+        return;
+      }
+      const paragraph = paragraphs[info.index];
+      if (paragraph === undefined) return;
+      const draft = draftOf(paragraph, info.index);
+      const next = patchSegments(draft.segments, info.start, info.end, patch);
+      if (JSON.stringify(next) === JSON.stringify(draft.segments)) return;
+      draft.segments = next;
+      draft.version += 1;
+      pendingCaret.current = info.start === info.end
+        ? { index: info.index, start: info.start, end: info.start, collapsed: true }
+        : { index: info.index, start: info.start, end: info.end, collapsed: false };
+      markEdited(paragraph, info.index, next);
+      setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
+    }, [draftOf, markEdited, paragraphs, target]);
+
+    const toggle = useCallback((key, current) => {
+      applyPatch({ [key]: !current });
+    }, [applyPatch]);
+
+    const restore = useCallback(() => {
+      drafts.current = new Map();
+      edited.current = new Set();
+      dirtyRef.current = false;
+      setDirty(false);
+      setMessage('已还原');
+      if (editedBadge.current !== null) editedBadge.current.textContent = '未改动';
+      // A new source key forces every editable node to take its text again.
+      setState(current => ({ ...current, loadId: current.loadId + 1, paragraphs: current.paragraphs.slice() }));
+    }, []);
+
+    const save = useCallback(async () => {
+      if (state.status !== 'ready') return;
+      if (!target) { setMessage('这份文件没有会话，不能保存'); return; }
+      if (state.blocked !== undefined) { setMessage('这个文档不保存：' + state.blocked); return; }
+      const edits = [];
+      for (const index of edited.current) {
+        const paragraph = paragraphs[index];
+        const draft = drafts.current.get(index);
+        if (paragraph === undefined || draft === undefined) continue;
+        if (sameSegments(segmentsOfParagraph(paragraph), draft.segments)) continue;
+        edits.push({ index, runs: runsFromSegments(draft.segments) });
+      }
+      if (edits.length === 0) { setMessage('没有可写的改动'); return; }
+      setBusy(true);
+      setMessage('保存中…');
+      try {
+        const written = await writeDocx({ bytes: base.current.bytes, edits });
+        if (!written.changed) {
+          setMessage(written.skipped.length > 0
+            ? '这些段落不能改写：' + written.skipped.map(entry => entry.reason).join('、')
+            : '没有可写的改动');
+          return;
+        }
+        const baseDigest = await bytesDigest(base.current.bytes);
+        const result = await saveDocxBytes({
+          sessionId: target.sessionId, path: target.path, bytes: written.bytes, baseDigest,
+        });
+        if (result.conflict) {
+          setMessage('文件已被改动，未覆盖');
+          return;
+        }
+        // Re-open what we just wrote: the model then carries the saved runs as
+        // its new baseline, so a second save never re-sends the first edit.
+        const reloaded = await readDocx(written.bytes);
+        base.current = { bytes: written.bytes };
+        drafts.current = new Map();
+        edited.current = new Set();
+        dirtyRef.current = false;
+        setDirty(false);
+        if (editedBadge.current !== null) editedBadge.current.textContent = '已保存';
+        setState(current => ({
+          status: 'ready',
+          paragraphs: reloaded.paragraphs,
+          blocked: reloaded.blocked,
+          reason: undefined,
+          styles: reloaded.styles,
+          defaults: reloaded.defaults,
+          theme: reloaded.theme,
+          page: reloaded.page,
+          loadId: current.loadId + 1,
+        }));
+        const formatted = edits.filter(edit => edit.runs.some(run => run.overrides !== undefined)).length;
+        setMessage('已保存 ' + new Date().toLocaleTimeString()
+          + '（' + edits.length + ' 段' + (formatted > 0 ? '，含文字格式' : '') + '）');
+      } catch (error) {
+        setMessage('保存失败：' + (error && error.message ? error.message : error));
+      } finally {
+        setBusy(false);
+      }
+    }, [paragraphs, state.blocked, state.status, target]);
+
+    const onKeyDown = useCallback((event, index) => {
+      if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
+        event.preventDefault();
+        void save();
+        return;
+      }
+      const info = caretRef.current;
+      if (info === undefined || info.index !== index) return;
+      if ((event.ctrlKey || event.metaKey) && (event.key === 'b' || event.key === 'B')) {
+        event.preventDefault();
+        toggle('bold', info.run.bold === true);
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && (event.key === 'i' || event.key === 'I')) {
+        event.preventDefault();
+        toggle('italic', info.run.italic === true);
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && (event.key === 'u' || event.key === 'U')) {
+        event.preventDefault();
+        toggle('underline', info.run.underline === true);
+        return;
+      }
+      if (event.key === 'Enter') {
+        // A paragraph is one block here: a new line would need `w:br`, which the
+        // writer refuses to invent. Say so instead of silently dropping it.
+        event.preventDefault();
+        setMessage('这一段里不支持换行；另起一段请在原来的编辑器里做');
+      }
+    }, [save, toggle]);
+
+    const onPaste = useCallback((paragraph, index) => event => {
+      const clipboard = event.clipboardData;
+      const text = clipboard === undefined || clipboard === null ? '' : clipboard.getData('text/plain');
+      if (text === '') return;
+      event.preventDefault();
+      const draft = draftOf(paragraph, index);
+      const whole = draft.segments.map(segment => segment.text).join('');
+      const info = caretRef.current;
+      const start = info === undefined || info.index !== index ? whole.length : info.start;
+      const end = info === undefined || info.index !== index ? whole.length : info.end;
+      // Plain text only, and it keeps the character formatting of the run it lands in.
+      const next = insertText(draft.segments, start, end, text);
+      draft.segments = next;
+      draft.version += 1;
+      pendingCaret.current = {
+        index, start: start + text.length, end: start + text.length, collapsed: true,
+      };
+      markEdited(paragraph, index, next);
+      setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
+    }, [draftOf, markEdited]);
+
+    // ---- Word marks -------------------------------------------------------
+    // Same flow as the PDF annotations: select text, write the change you want,
+    // submit the whole set to the conversation. The anchors are a paragraph index
+    // plus character offsets, and quote/prefix/suffix travel with the item so a
+    // changed paragraph can still be located later.
+    const captureSelection = useCallback(() => {
+      if (path === '' || typeof window.getSelection !== 'function') { setSelection(undefined); return; }
+      const picked = window.getSelection();
+      if (!picked || picked.rangeCount === 0) { setSelection(undefined); return; }
+      const range = picked.getRangeAt(0);
+      if (range.collapsed) { setSelection(undefined); return; }
+      const elementOf = node => (node && node.nodeType === 1 ? node : (node ? node.parentElement : null));
+      const startElement = elementOf(range.startContainer);
+      const endElement = elementOf(range.endContainer);
+      const paragraphEl = startElement && typeof startElement.closest === 'function'
+        ? startElement.closest('.dvw-p[data-dvw-index]')
+        : null;
+      const endParagraph = endElement && typeof endElement.closest === 'function'
+        ? endElement.closest('.dvw-p[data-dvw-index]')
+        : null;
+      if (paragraphEl === null || paragraphEl !== endParagraph) { setSelection(undefined); return; }
+      const index = Number(paragraphEl.dataset.dvwIndex);
+      if (!Number.isFinite(index)) { setSelection(undefined); return; }
+      const start = textOffset(paragraphEl, range.startContainer, range.startOffset);
+      const end = textOffset(paragraphEl, range.endContainer, range.endOffset);
+      const text = paragraphEl.textContent === null ? '' : paragraphEl.textContent;
+      if (!(end > start)) { setSelection(undefined); return; }
+      // Remember the range so the bubble can keep up with scrolling, and the box
+      // for where to draw it. Same interaction as the PDF layer: selecting text
+      // pops the annotation bubble right there.
+      rangeRef.current = range.cloneRange();
+      const box = range.getBoundingClientRect();
+      setSelection({
+        index,
+        start,
+        end,
+        quote: text.slice(start, end),
+        rect: { top: box.top, bottom: box.bottom, left: box.left, right: box.right },
+      });
+    }, [path]);
+
+    // Keep the bubble glued to the selection while the page scrolls or the panel
+    // is resized (rAF-throttled; the range is cloned when the selection is made).
+    useEffect(() => {
+      if (selection === undefined) return undefined;
+      const view = typeof window === 'undefined' ? undefined : (window.defaultView || window);
+      if (view === undefined || typeof view.addEventListener !== 'function') return undefined;
+      let frame = 0;
+      const track = () => {
+        if (frame !== 0) return;
+        frame = view.requestAnimationFrame(() => {
+          frame = 0;
+          const live = rangeRef.current;
+          if (live === null || live.startContainer.isConnected === false) { setSelection(undefined); return; }
+          const box = live.getBoundingClientRect();
+          if (box.width === 0 && box.height === 0) { setSelection(undefined); return; }
+          setSelection(current => (current === undefined ? current : {
+            ...current,
+            rect: { top: box.top, bottom: box.bottom, left: box.left, right: box.right },
+          }));
+        });
+      };
+      view.addEventListener('scroll', track, true);
+      view.addEventListener('resize', track);
+      return () => {
+        if (frame !== 0) view.cancelAnimationFrame(frame);
+        view.removeEventListener('scroll', track, true);
+        view.removeEventListener('resize', track);
+      };
+    }, [selection === undefined]);
+
+    // Bounding box of the panel root — the coordinate base for floating panels.
+    const anchorBox = () => {
+      const element = root.current;
+      if (element === null || typeof element.getBoundingClientRect !== 'function') return undefined;
+      const box = element.getBoundingClientRect();
+      return { top: box.top, left: box.left, width: box.width, height: box.height };
+    };
+
+    const paragraphText = useCallback(index => {
+      const draft = drafts.current.get(index);
+      if (draft === undefined) return '';
+      return draft.segments.map(segment => segment.text).join('');
+    }, []);
+
+    const addMark = useCallback((spec, note) => {
+      if (path === '' || spec === undefined) return;
+      const text = paragraphText(spec.index);
+      const quote = normalizeQuote(text.slice(spec.start, spec.end)) || normalizeQuote(spec.quote);
+      if (quote === '') return;
+      wordBook().add(path, {
+        surface: 'docx',
+        para: spec.index,
+        start: spec.start,
+        end: spec.end,
+        // `page` keeps the PDF-shaped items sortable; the prompt prints 「第 N 段」.
+        page: spec.index + 1,
+        type: spec.type,
+        quote,
+        prefix: text.slice(Math.max(0, spec.start - 24), spec.start),
+        suffix: text.slice(spec.end, spec.end + 24),
+        note: normalizeQuote(note),
+      });
+      refreshMarks();
+      rangeRef.current = null;
+      setSelection(undefined);
+      setMarkDraft(undefined);
+      setMessage('已加批注');
+    }, [paragraphText, path, refreshMarks, wordBook]);
+
+    /** Where a mark's text sits now: offsets may have moved after an edit. */
+    const locateMark = useCallback(item => {
+      const text = paragraphText(item.para);
+      if (item.quote !== '' && text.slice(item.start, item.start + item.quote.length) === item.quote) return item;
+      const found = locateQuoteLoose(text, item.quote) ?? locateChangedSpan(text, item.prefix, item.suffix, item.quote);
+      return found === null ? item : { ...item, start: found.from, end: found.to };
+    }, [paragraphText]);
+
+    const jumpToMark = useCallback(item => {
+      const node = scroll.current === null ? null : scroll.current.querySelector('.dvw-p[data-dvw-index="' + item.para + '"]');
+      if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      setMessage('第 ' + (item.para + 1) + ' 段');
+    }, []);
+
+    const dropMark = useCallback(item => {
+      if (path === '') return;
+      wordBook().remove(path, item.id);
+      refreshMarks();
+    }, [path, refreshMarks, wordBook]);
+
+    const clearMarks = useCallback(() => {
+      if (path === '' || marks.length === 0) return;
+      if (!window.confirm('清空「' + (relativeToWorkspace(path, '') || path) + '」的全部批注？')) return;
+      for (const item of marks) wordBook().remove(path, item.id);
+      refreshMarks();
+    }, [marks, path, refreshMarks, wordBook]);
+
+    const submitMarks = useCallback(async () => {
+      if (path === '' || submitting) return;
+      const pending = marks.filter(item => item.status !== 'sent');
+      if (pending.length === 0) { setMessage('没有待提交的批注'); return; }
+      const service = sessionService === undefined ? undefined : sessionService();
+      const sessionId = target === undefined || target === null ? undefined : target.sessionId;
+      let cwd = '';
+      try { cwd = service?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd ?? ''; } catch { /* optional */ }
+      let conversation;
+      try {
+        const scoped = service?.scope?.(sessionId);
+        conversation = typeof scoped?.get === 'function' ? scoped.get('conversation') : scoped?.conversation;
+      } catch { /* optional */ }
+      if (!conversation || typeof conversation.send !== 'function') { setMessage('会话发送服务不可用，稍后再试'); return; }
+      const ordered = pending.slice().sort((left, right) =>
+        (left.para - right.para) || ((left.createdAt || 0) - (right.createdAt || 0)));
+      setSubmitting(true);
+      try {
+        await conversation.send(formatAnnotationPrompt(relativeToWorkspace(path, cwd), ordered));
+        wordBook().markSent(path, ordered.map(item => item.id));
+        refreshMarks();
+        setMessage('已提交 ' + ordered.length + ' 条批注');
+      } catch (error) {
+        setMessage('提交失败：' + (error && error.message ? error.message : String(error)));
+      } finally {
+        setSubmitting(false);
+      }
+    }, [marks, path, refreshMarks, sessionService, submitting, target, wordBook]);
+
+    const markNumbers = new Map();
+    marks.forEach((item, position) => markNumbers.set(item.id, position + 1));
+    const marksByParagraph = new Map();
+    for (const item of marks) {
+      const list = marksByParagraph.get(item.para);
+      if (list === undefined) marksByParagraph.set(item.para, [item]);
+      else list.push(item);
+    }
+    const markAttrs = index => {
+      const list = marksByParagraph.get(index);
+      if (list === undefined) return undefined;
+      return {
+        'data-anno': list.map(item => (item.type === 'delete'
+          ? '删'
+          : String(markNumbers.get(item.id)))).join(' '),
+        title: list.map(item => {
+          const head = '#' + markNumbers.get(item.id) + ' · ' + (item.type === 'delete' ? '删除' : '修改');
+          const body = (item.type === 'delete' ? (item.note || '删掉这段文字。') : (item.note || '按意见修改这段文字。'));
+          return head + '「' + clipQuote(item.quote, 40) + '」' + body;
+        }).join('\n'),
+        ranges: list
+          .map(item => ({ start: item.start, end: item.end }))
+          .filter(range => Number.isFinite(range.start) && Number.isFinite(range.end) && range.end > range.start)
+          .sort((left, right) => left.start - right.start),
+      };
+    };
+
+    if (oversized) {
+      return h('div', { className: 'dvw-banner' },
+        '文件超过 ' + Math.round(DOCX_MAX_BYTES / 1024 / 1024) + ' MB，编辑器未打开；文档视图仍可只读预览。');
+    }
+    if (bytes === undefined) return h('div', { className: 'dvw-banner' }, '正在读取文件…');
+    if (state.status === 'error') return h('div', { className: 'dvw-banner is-error' }, '这个文件打不开：' + state.reason);
+    if (state.status !== 'ready') return h('div', { className: 'dvw-banner' }, '正在排版…');
+    if (!isDocxPath(path)) return h('div', { className: 'dvw-banner' }, '只支持编辑 .docx 文件。');
+
+    /** One paragraph, editable in place (text and character format) or locked. */
+    const renderParagraph = (paragraph, index) => {
+      if (false && !paragraph.editable && !showLocked) {
+        return h('div', { key: 'p' + index, className: 'dvw-skip' }, '⋯ 只读内容已隐藏');
+      }
+      const style = formatOf(paragraph);
+      const annotated = markAttrs(index);
+      if (!paragraph.editable) {
+        return h('div', {
+          key: 'p' + index,
+          className: 'dvw-p is-locked' + (annotated === undefined ? '' : ' is-annotated'),
+          style,
+          'data-dvw-index': index,
+          'data-anno': annotated === undefined ? undefined : annotated['data-anno'],
+          title: annotated === undefined ? paragraph.reason : paragraph.reason + '\n' + annotated.title,
+        },
+          paragraph.text === '' ? '' : paragraph.text,
+          h('span', { className: 'dvw-lock', title: paragraph.reason }, '只读'));
+      }
+      const draft = draftOf(paragraph, index);
+      const ranges = annotated === undefined ? [] : annotated.ranges;
+      // Split segments at annotation boundaries so only the marked characters
+      // carry the highlight (marking a few words used to tint the whole paragraph).
+      const children = [];
+      let segmentOffset = 0;
+      draft.segments.forEach((segment, position) => {
+        const segmentStart = segmentOffset;
+        const segmentEnd = segmentStart + segment.text.length;
+        segmentOffset = segmentEnd;
+        const inside = ranges.filter(range => range.start < segmentEnd && range.end > segmentStart);
+        if (inside.length === 0) {
+          children.push(h('span', {
+            key: 's' + position, 'data-seg': position,
+            style: segmentStyle(paragraph, segment),
+          }, segment.text));
+          return;
+        }
+        const bounds = new Set([segmentStart, segmentEnd]);
+        for (const range of inside) {
+          bounds.add(Math.max(segmentStart, Math.min(segmentEnd, range.start)));
+          bounds.add(Math.max(segmentStart, Math.min(segmentEnd, range.end)));
+        }
+        const edges = [...bounds].sort((left, right) => left - right);
+        for (let edge = 0; edge < edges.length - 1; edge += 1) {
+          const pieceStart = edges[edge];
+          const pieceEnd = edges[edge + 1];
+          if (pieceEnd <= pieceStart) continue;
+          const marked = inside.some(range => range.start <= pieceStart && pieceEnd <= range.end);
+          const whole = pieceStart === segmentStart && pieceEnd === segmentEnd;
+          children.push(h('span', {
+            key: 's' + position + '-' + edge,
+            'data-seg': whole ? position : undefined,
+            className: marked ? 'dvw-marked' : undefined,
+            style: segmentStyle(paragraph, segment),
+          }, segment.text.slice(pieceStart - segmentStart, pieceEnd - segmentStart)));
+        }
+      });
+      return h('div', {
+        key: 'p' + index + ':' + draft.version + ':' + state.loadId,
+        className: 'dvw-p' + (ranges.length > 0 ? ' is-annotated' : ''),
+        style,
+        'data-dvw-index': index,
+        'data-anno': annotated === undefined ? undefined : annotated['data-anno'],
+        title: annotated === undefined ? undefined : annotated.title,
+        contentEditable: true,
+        suppressContentEditableWarning: true,
+        spellCheck: false,
+        'data-dvw-index': index,
+        onInput: onInput(paragraph, index),
+        onKeyDown: event => onKeyDown(event, index),
+        onPaste: onPaste(paragraph, index),
+        onCompositionStart: () => { composing.current = true; },
+        onCompositionEnd: onCompositionEnd(paragraph, index),
+      }, children.length > 0 ? children : '');
+    };
+
+    /** Body paragraphs stay body paragraphs; runs of table paragraphs rebuild the grid. */
+    const blocks = [];
+    for (let index = 0; index < paragraphs.length;) {
+      const paragraph = paragraphs[index];
+      if (paragraph.table === undefined) {
+        blocks.push({ kind: 'block', paragraph, index });
+        index += 1;
+        continue;
+      }
+      const rows = new Map();
+      const firstIndex = index;
+      // The first cell carries the table's own geometry: column grid and borders.
+      let borders;
+      let grid;
+      while (index < paragraphs.length && paragraphs[index].table !== undefined) {
+        const cell = paragraphs[index];
+        if (!rows.has(cell.table.row)) rows.set(cell.table.row, new Map());
+        const row = rows.get(cell.table.row);
+        if (!row.has(cell.table.cell)) row.set(cell.table.cell, []);
+        row.get(cell.table.cell).push({ paragraph: cell, index });
+        if (borders === undefined) borders = cell.table.borders;
+        if (grid === undefined && cell.table.depth === 1) grid = cell.table.grid;
+        index += 1;
+      }
+      blocks.push({ kind: 'table', rows, borders, grid, firstIndex });
+    }
+
+    const pages = [[]];
+    for (const block of blocks) {
+      pages[pages.length - 1].push(block);
+      const format = block.kind === 'block' ? formatOf(block.paragraph) : undefined;
+      if (format !== undefined && format.pageBreak === true) pages.push([]);
+    }
+    const visiblePages = pages.filter(list => list.length > 0);
+
+    // The document's own body font: what `w:docDefaults` names, else the theme's
+    // minor font (a Word document that names neither still reads as, say, Cambria).
+    const documentFont = state.defaults?.font
+      ?? state.theme?.minor?.eastAsia ?? state.theme?.minor?.latin
+      ?? state.theme?.major?.eastAsia ?? state.theme?.major?.latin;
+    const sheetStyle = {
+      width: pageWidth,
+      paddingTop: twips(page.marginTop),
+      paddingRight: twips(page.marginRight),
+      paddingBottom: twips(page.marginBottom),
+      paddingLeft: twips(page.marginLeft),
+      boxSizing: 'content-box',
+      fontFamily: documentFont === undefined ? undefined : '"' + String(documentFont).replace(/"/g, '') + '", inherit',
+    };
+
+    const renderBlock = block => {
+      if (block.kind === 'block') return renderParagraph(block.paragraph, block.index);
+      const rows = [...block.rows.entries()].sort((left, right) => left[0] - right[0]);
+      // Word's own column widths and lines, when the document states them.
+      const borders = tableBorderCss(block.borders);
+      const grid = block.grid;
+      return h('table', {
+        className: 'dvw-table', key: 'table' + block.firstIndex,
+        style: borders === undefined ? undefined : borders.table,
+      },
+        grid === undefined ? null : h('colgroup', null,
+          grid.map((width, column) => h('col', { key: 'g' + column, style: { width: twips(width) + 'px' } }))),
+        h('tbody', null, rows.map(([rowIndex, cells]) => h('tr', { key: 'r' + rowIndex },
+          [...cells.entries()].sort((left, right) => left[0] - right[0]).map(([cellIndex, items]) => h('td', {
+            className: 'dvw-td', key: 'c' + cellIndex,
+            colSpan: items[0].paragraph.table.span > 1 ? items[0].paragraph.table.span : undefined,
+            style: borders === undefined ? undefined : borders.cell,
+          }, items.map(item => renderParagraph(item.paragraph, item.index)))),
+        ))));
+    };
+
+    const run = caret === undefined ? {} : caret.run;
+    const markButton = (key, label, className) => h('button', {
+      type: 'button',
+      className: 'dvw-btn is-mark' + (className === undefined ? '' : ' ' + className) + (run[key] === true ? ' is-on' : ''),
+      disabled: busy || caret === undefined,
+      title: label + '（Ctrl+' + key[0].toUpperCase() + '）',
+      onMouseDown: event => event.preventDefault(),
+      onClick: () => toggle(key, run[key] === true),
+    }, label);
+
+    return h('div', { className: 'dvw-shell', ref: root },
+      h('div', { className: 'dvw-bar' },
+        h('span', { className: 'dvw-group' },
+          h('button', {
+            type: 'button', className: 'dvw-btn', disabled: busy || state.blocked !== undefined || !dirty,
+            onClick: () => { void save(); }, title: 'Ctrl+S',
+          }, dirty ? '保存 *' : '保存'),
+          h('button', {
+            type: 'button', className: 'dvw-btn', disabled: !dirty || busy, onClick: restore,
+          }, '还原')),
+        h('span', { className: 'dvw-sep' }),
+        markButton('bold', 'B', undefined),
+        markButton('italic', 'I', 'is-italic'),
+        markButton('underline', 'U', 'is-underline'),
+        markButton('strike', 'S', 'is-strike'),
+        h('span', { className: 'dvw-sep' }),
+        h('select', {
+          className: 'dvw-size', disabled: busy || caret === undefined, value: run.size ?? '',
+          title: '字号',
+          onChange: event => {
+            const value = event.target.value;
+            applyPatch({ size: value === '' ? null : Number(value) });
+          },
+        }, SIZE_CHOICES.map(size => h('option', { key: String(size), value: String(size) },
+          size === '' ? '字号' : size + ' pt'))),
+        h('span', { className: 'dvw-sep' }),
+        h('span', { className: 'dvw-pop' },
+          h('button', {
+            type: 'button', className: 'dvw-btn is-color' + (palette ? ' is-on' : ''),
+            disabled: busy || caret === undefined, title: '文字颜色',
+            onMouseDown: event => event.preventDefault(),
+            onClick: () => setPalette(value => !value),
+          }, h('span', {
+            className: 'dvw-color-letter',
+            style: { borderBottomColor: run.color ?? '#000000' },
+          }, 'A')),
+          palette ? h('div', { className: 'dvw-panel' },
+            ...COLOR_CHOICES.map(color => h('button', {
+              key: color, type: 'button', className: 'dvw-swatch' + (run.color === color ? ' is-on' : ''),
+              style: { backgroundColor: color }, title: '文字颜色 ' + color, disabled: busy || caret === undefined,
+              onMouseDown: event => event.preventDefault(),
+              onClick: () => { applyPatch({ color }); setPalette(false); },
+            })),
+            h('button', {
+              type: 'button', className: 'dvw-btn',
+              title: '去掉文字颜色', onMouseDown: event => event.preventDefault(),
+              onClick: () => { applyPatch({ color: null }); setPalette(false); },
+            }, '自动')) : null,
+        ),
+        h('select', {
+          className: 'dvw-size is-icon', disabled: busy || caret === undefined, value: run.highlight ?? '',
+          title: '高亮',
+          onChange: event => {
+            const value = event.target.value;
+            applyPatch({ highlight: value === '' ? null : value });
+          },
+        }, [h('option', { key: '', value: '' }, '高亮')].concat(HIGHLIGHT_CHOICES.map(name => h('option', {
+          key: name, value: name,
+        }, HIGHLIGHT_LABELS[name] ?? name)))),
+        h('button', {
+          type: 'button', className: 'dvw-btn', disabled: busy || caret === undefined,
+          title: '清除选中文字的格式（不加粗、不斜体、无下划线、不要颜色与高亮）',
+          onMouseDown: event => event.preventDefault(),
+          onClick: () => applyPatch({
+            bold: false, italic: false, underline: false, strike: false,
+            size: null, color: null, highlight: null,
+          }),
+        }, '清格式'),
+        h('span', { className: 'dvw-sep' }),
+        h('span', { className: 'dvw-msg dvw-grow' }, message),
+        h('button', {
+          type: 'button', className: 'dvw-btn' + (fitWidth ? ' is-on' : ''),
+          onClick: () => setFitWidth(value => !value), title: '按面板宽度缩放页面',
+        }, fitWidth ? Math.round(zoom * 100) + '%' : '100%'),
+      ),
+      state.blocked !== undefined ? h('div', { className: 'dvw-banner' }, state.blocked) : null,
+      h('div', { className: 'dvw-scroll', ref: scroll, onMouseUp: captureSelection },
+        h('div', {
+          className: 'dvw-fit',
+          style: {
+            width: Math.max(1, Math.round(sheetSize.width * zoom)),
+            height: Math.max(1, Math.round(sheetSize.height * zoom)),
+          },
+        },
+          h('div', { className: 'dvw-sheet', ref: sheet, style: { transform: 'scale(' + zoom + ')' } },
+            visiblePages.length === 0
+              ? h('div', { className: 'dvw-page', style: sheetStyle }, h('div', { className: 'dvw-p is-locked' }, '这份文档没有段落。'))
+              : visiblePages.map((list, pageIndex) => h('div', {
+                  className: 'dvw-page', style: sheetStyle, key: 'page' + pageIndex,
+                }, list.map(renderBlock)))),
+        ),
+      ),
+      h('div', { className: 'dvw-foot' },
+        h('span', null, '可编辑 ' + editableCount + ' / ' + paragraphs.length + ' 段'
+          + (visiblePages.length > 1 ? ' · ' + visiblePages.length + ' 页（按分页符）' : '')),
+        h('span', { ref: editedBadge, style: { marginLeft: 10 } }, '未改动'),
+        h('span', { style: { marginLeft: 10 } }, '文字与选中格式改在原文里，版式、图片与其余样式不动'),
+      ),
+      // The marks list panel now floats at the panel's top-right corner; the
+      // entry button lives in the tab header (collaboration layer) like PDF.
+      markPanel ? h('div', { className: 'dvw-anno dvw-anno-float' },
+        marks.length === 0
+          ? h('div', { className: 'dvw-anno-quote' }, '还没有批注：选中文字后点「批注」。')
+          : h('div', { className: 'dvw-anno-list' }, marks.map((item, position) => h('div', {
+              key: item.id,
+              className: 'dvw-anno-row' + (item.status === 'sent' ? ' is-sent' : ''),
+            },
+            h('div', { className: 'dvw-anno-title' },
+              h('span', { className: 'dvw-anno-chip' + (item.type === 'delete' ? ' is-del' : '') },
+                item.type === 'delete' ? '删除' : '修改'),
+              '#' + (position + 1) + ' · 第 ' + (item.para + 1) + ' 段'),
+            h('div', { className: 'dvw-anno-quote' }, '「' + clipQuote(item.quote, 60) + '」'),
+            h('div', { className: 'dvw-anno-note' },
+              item.note || (item.type === 'delete' ? '删掉这段文字。' : '按意见修改这段文字。')),
+            h('div', { className: 'dvw-anno-foot' },
+              h('button', {
+                type: 'button', className: 'dvw-btn',
+                onClick: () => jumpToMark(locateMark(item)),
+              }, '定位'),
+              h('button', {
+                type: 'button', className: 'dvw-btn',
+                onClick: () => dropMark(item),
+              }, '删除'))))),
+        h('div', { className: 'dvw-anno-foot' },
+          h('button', { type: 'button', className: 'dvw-btn', onClick: clearMarks }, '清空'),
+          h('button', {
+            type: 'button', className: 'dvw-btn is-on',
+            disabled: submitting || marks.every(item => item.status === 'sent'),
+            onClick: () => { void submitMarks(); },
+          }, submitting ? '提交中…' : '提交给 AI'))) : null,
+      // Floating layer: selecting text pops the bubble right at the selection,
+      // exactly like the PDF annotations. Fixed positioning in viewport
+      // coordinates keeps it honest under the page zoom transform.
+      markDraft === undefined
+        ? (selection === undefined ? null : h('div', {
+            className: 'dvw-bubble',
+            style: floatingStyle(selection.rect, 150, 32, anchorBox()),
+            onMouseDown: event => event.preventDefault(),
+          },
+            h('button', {
+              type: 'button', className: 'dvw-btn',
+              title: '给选中的文字加批注',
+              onClick: () => setMarkDraft({
+                index: selection.index, start: selection.start, end: selection.end,
+                quote: selection.quote, type: 'comment', rect: selection.rect,
+              }),
+            }, '批注'),
+            h('button', {
+              type: 'button', className: 'dvw-btn',
+              title: '把选中的文字标成「删除」，提交后由 AI 删掉',
+              onClick: () => addMark({ ...selection, type: 'delete' }, ''),
+            }, '标删')))
+        : h('div', {
+            className: 'dvw-anno is-float',
+            style: floatingStyle(markDraft.rect, 280, 160, anchorBox()),
+          },
+            h('div', { className: 'dvw-anno-head' },
+              h('span', { className: 'dvw-anno-chip' + (markDraft.type === 'delete' ? ' is-del' : '') },
+                markDraft.type === 'delete' ? '删除' : '修改'),
+              '给选中的文字加批注'),
+            h('div', { className: 'dvw-anno-quote' }, '「' + clipQuote(markDraft.quote, 80) + '」'),
+            h('textarea', {
+              autoFocus: true,
+              value: markDraft.note,
+              placeholder: '写下要改什么；留空就按最小改动处理',
+              onChange: event => setMarkDraft(current => (current === undefined
+                ? current
+                : { ...current, note: event.target.value })),
+            }),
+            h('div', { className: 'dvw-anno-foot' },
+              h('button', {
+                type: 'button', className: 'dvw-btn is-on',
+                onClick: () => addMark(markDraft, markDraft.note),
+              }, '加批注'),
+              h('button', {
+                type: 'button', className: 'dvw-btn',
+                onClick: () => { rangeRef.current = null; setMarkDraft(undefined); setSelection(undefined); },
+              }, '取消'))),
+    );
+  };
+}
+
+/** The segment a character offset falls in (or the last one). */
+function segmentAt(segments, start, end) {
+  const from = Math.max(0, Math.min(start, end));
+  let cursor = 0;
+  for (const segment of segments) {
+    const segmentStart = cursor;
+    const segmentEnd = cursor + segment.text.length;
+    cursor = segmentEnd;
+    if (segmentStart <= from && from < segmentEnd) return segment;
+  }
+  return segments[segments.length - 1] ?? { source: undefined, format: {}, overrides: {} };
+}
+
+/**
+ * Register the implementation and its body against the document preview services.
+ * @param ctx - the client context.
+ * @param require - the module loader's require, used for the host React copy.
+ */
+export function installWordEditor(ctx, require) {
+  if (typeof window === 'undefined') return;
+  // Optional, non-blocking: only the "submit annotations" path needs the sessions
+  // service, so a host without it still gets the editor.
+  const sessionService = () => {
+    try {
+      return ctx?.get?.('sessions') || ctx?.sessions;
+    } catch { return undefined; }
+  };
+  ctx.inject(['slots', 'documentPreviews'], scoped => {
+    if (!scoped.slots || typeof scoped.slots.register !== 'function') return;
+    if (!scoped.documentPreviews || typeof scoped.documentPreviews.register !== 'function') return;
+    const React = require('react');
+    scoped.effect(() => scoped.documentPreviews.register({
+      id: DOCX_EDITOR_ID,
+      extensions: DOCX_EXTENSIONS,
+      priority: 'extension',
+      title: () => 'Word 编辑',
+      loading: 'bytes-complete',
+      wrap: false,
+    }));
+    scoped.effect(() => scoped.slots.inject('sidebar.right.tab.document', () => scoped.slots.register(
+      { name: 'sidebar.right.tab.document', key: DOCX_EDITOR_ID },
+      createWordEditorBody(React, { sessionService }),
+    )));
+  });
+}

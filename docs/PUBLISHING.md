@@ -19,7 +19,7 @@
 - [x] `package.json` 声明了非空的 `dsh.bundle.patch`
 - [x] 该 patch 文件（`cordis.patch.yml`）确实在默认分支上
 - [x] 中英文展示元数据 `locale/en.json` / `locale/zh.json`
-- [x] MIT `LICENSE`、`README`、图标与详情页
+- [x] `AGPL-3.0-or-later` 的 `LICENSE`、`NOTICE.md`、`README`、图标与详情页
 - [x] 有真实的兼容性测试证据（见 [COMPATIBILITY.md](COMPATIBILITY.md)）
 
 静态校验只会**只读检查文件树**，不会安装依赖、不会执行插件代码。

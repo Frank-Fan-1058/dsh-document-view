@@ -122,7 +122,14 @@ export function formatAnnotationPrompt(file, items) {
       : '按意见修改这段文字。');
     // The target is never clipped: a truncated target reads as the whole span.
     const target = normalizeQuote(item.quote);
-    const lines = [`第 ${index + 1} 条 · 第 ${Number(item.page) || 1} 页 · ${isDelete ? '删除' : '修改'}`];
+    // Word marks are anchored to a paragraph, so they read "第 N 段"; the PDF
+    // and Markdown surfaces keep their own wording.
+    const where = item.surface === 'html'
+      ? 'Markdown 文档'
+      : item.surface === 'docx'
+        ? `第 ${(Number(item.para) || 0) + 1} 段`
+        : `第 ${Number(item.page) || 1} 页`;
+    const lines = [`第 ${index + 1} 条 · ${where} · ${isDelete ? '删除' : '修改'}`];
     lines.push(`- 目标（只${verb}「」内的字符）：「${target}」`);
     if (item.prefix) lines.push(`- 前文（仅定位，不要改）：…${normalizeQuote(item.prefix)}`);
     if (item.suffix) lines.push(`- 后文（仅定位，不要改）：${normalizeQuote(item.suffix)}…`);
@@ -140,7 +147,7 @@ export function formatAnnotationPrompt(file, items) {
     '3. 「删除」= 只移除目标字符。删掉后若留下多余的标点（如句首的逗号、重复的逗号），可以连同这一个多余标点一起删掉，并在回报里写明。',
     '4. 「修改」= 只替换目标字符，按意见改；意见没写新文字时做最小改动，不要改写整段。',
     '5. 引文来自转档 PDF，可能有断行、空格或标点差异（例：「7 天」对应原文「7天」）；按语义定位，同一处唯一对得上才改，找不到或多处都能对上就说明，不要猜。',
-    '6. 用工作区里的原文件逐条修改，其余内容一律不动；先改后说，每条用一行 `✅ 第 X 页 · 目标：改了什么` 回报；全部改完保存回原文件。',
+    '6. 用工作区里的原文件逐条修改，其余内容一律不动；先改后说，每条用一行 `✅ 位置 · 目标：改了什么` 回报（位置写「第 X 页」「第 X 段」或「Markdown 文档」）；全部改完保存回原文件。',
   ].join('\n');
 }
 
@@ -170,9 +177,15 @@ function sanitizeItem(raw, path) {
     ...raw,
     path: path || '',
     page: Math.max(1, Number(raw.page) || 1),
+    surface: raw.surface === 'html' ? 'html' : raw.surface === 'docx' ? 'docx' : 'pdf',
     type: raw.type === 'delete' ? 'delete' : 'comment',
     quote: normalizeQuote(raw.quote),
     note: normalizeQuote(raw.note),
+    // Word marks anchor to a paragraph index plus offsets inside it, so a later
+    // edit or AI rewrite can still find the span.
+    para: Math.max(0, Math.floor(Number(raw.para) || 0)),
+    start: Math.max(0, Math.floor(Number(raw.start) || 0)),
+    end: Math.max(0, Math.floor(Number(raw.end) || 0)),
     rects: Array.isArray(raw.rects)
       ? raw.rects.filter(rect => rect && ['x', 'y', 'w', 'h'].every(key => Number.isFinite(Number(rect[key])))).slice(0, 128)
       : [],
@@ -372,4 +385,18 @@ export class AnnotationBook {
   save() {
     return !this.saveFailed;
   }
+}
+
+// One book per storage object. The PDF/Markdown annotation layer and the Word
+// page view share it, so a file's marks show up whichever surface made them and
+// the panel counter stays in sync.
+let sharedBook = null;
+let sharedBookStorage = null;
+
+export function annotationBook(storage) {
+  if (!sharedBook || sharedBookStorage !== storage) {
+    sharedBook = new AnnotationBook(storage);
+    sharedBookStorage = storage;
+  }
+  return sharedBook;
 }

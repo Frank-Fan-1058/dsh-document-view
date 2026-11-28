@@ -31,7 +31,7 @@ export function installDocumentCollaboration(ctx, require) {
       let storage;
       try { storage = window.localStorage; } catch {}
       const model = new CollaborationState(storage);
-      const book = new AnnotationBook(storage);
+      const book = annotationBook(storage);
       const listeners = new Set();
       let revision = 0, fingerprint = '', raf = 0, disposed = false;
       let frame, right, center, observedFrame, observedPanel, drag;
@@ -68,8 +68,7 @@ export function installDocumentCollaboration(ctx, require) {
         [data-fdc-active] [data-rightbar-col] [data-textpreview-tool="auto-refresh"][aria-pressed="true"]::after { content:"自动更新"; }
         .fdc-control { display:inline-flex; flex:none; align-items:center; gap:0; min-width:0; height:28px; font-size:12px; line-height:22px; border-radius:6px; background:transparent; color:var(--dsw-alias-label-tertiary,#666); }
         .fdc-control button { display:inline-flex; flex:none; align-items:center; justify-content:center; gap:5px; height:28px; box-sizing:border-box; color:inherit; background:transparent; border:0; border-radius:inherit; padding:3px 7px; font:inherit; cursor:pointer; white-space:nowrap; }
-        .fdc-control:has(button[aria-pressed="true"]) { background:var(--dsw-alias-fill-tsp-secondary,#f0f1f3); }
-        .fdc-control button[aria-pressed="true"] { color:var(--dsw-alias-state-business-primary,#2563eb); }
+        .fdc-control .fdc-mode-state { color:var(--dsw-alias-label-tertiary,#8a8f98); font-size:11px; letter-spacing:.02em; }
         .fdc-control button:hover { color:var(--dsw-alias-label-primary,#333); }
         .fdc-control button:focus-visible,[data-fdc-compact] button:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#2563eb); outline-offset:2px; }
         .fdc-control .fdc-settings { width:20px; padding:0; }
@@ -96,6 +95,7 @@ export function installDocumentCollaboration(ctx, require) {
         /* Annotation marks sit on the host's PDF surface; the page text layer is
            scaled by pdf.js, while percentages keep the marks glued to the page. */
         [data-fdc-anno-layer] { position:absolute; inset:0; pointer-events:none; z-index:3; }
+        [data-fdc-anno-host] { position:relative; }
         .fdc-anno-mark { position:absolute; pointer-events:none; border-radius:2px; }
         .fdc-anno-mark.is-delete { color:#b42318; background:rgba(239,68,68,.18); }
         .fdc-anno-mark.is-delete::after { content:""; position:absolute; left:0; right:0; top:54%; border-top:1.5px solid currentColor; opacity:.85; }
@@ -159,6 +159,8 @@ export function installDocumentCollaboration(ctx, require) {
       const ANNO_PAGE = '[data-pdf-page]';
       const ANNO_TEXT = '[data-pdf-text]';
       const ANNO_SURFACE = '[data-document-zoom-surface]';
+      // Markdown / text previews are plain HTML: no PDF pages, no zoom surface.
+      const ANNO_HTML = '[data-document-markdown]';
       let annoPath = '', annoSession = '', annoTimer = 0;
       let annoBubble, annoEditor, annoPanel, annoToast, annoToastTimer, annoPending;
       const bump = () => {
@@ -225,7 +227,7 @@ export function installDocumentCollaboration(ctx, require) {
         return right || document;
       }
       function annotationPct(pageEl, range, baseRect) {
-        const surface = pageEl.querySelector(ANNO_SURFACE);
+        const surface = pageEl.matches?.(ANNO_HTML) ? pageEl : pageEl.querySelector(ANNO_SURFACE);
         if (!surface) return [];
         const base = baseRect || surface.getBoundingClientRect();
         if (base.width < 1 || base.height < 1) return [];
@@ -250,8 +252,9 @@ export function installDocumentCollaboration(ctx, require) {
       function annotationPageIndex(pageEl, cache) {
         let entry = cache?.get(pageEl);
         if (!entry) {
-          const surface = pageEl.querySelector(ANNO_SURFACE);
-          const textEl = pageEl.querySelector(ANNO_TEXT);
+          const html = pageEl.matches?.(ANNO_HTML);
+          const surface = html ? pageEl : pageEl.querySelector(ANNO_SURFACE);
+          const textEl = html ? pageEl : pageEl.querySelector(ANNO_TEXT);
           entry = { surface, base: surface?.getBoundingClientRect(), textEl, index: null, normalized: null };
           if (textEl) {
             entry.index = annotationIndex(textEl);
@@ -356,8 +359,10 @@ export function installDocumentCollaboration(ctx, require) {
         return rects ? { rects } : null;
       }
       function annotationLayer(pageEl) {
-        const surface = pageEl.querySelector(ANNO_SURFACE);
+        const html = pageEl.matches?.(ANNO_HTML);
+        const surface = html ? pageEl : pageEl.querySelector(ANNO_SURFACE);
         if (!surface) return null;
+        if (html) surface.setAttribute('data-fdc-anno-host', '');
         let layer = surface.querySelector('[data-fdc-anno-layer]');
         if (!layer) {
           layer = document.createElement('div');
@@ -373,9 +378,22 @@ export function installDocumentCollaboration(ctx, require) {
         const pageRoot = annotationRoot();
         const pages = [...pageRoot.querySelectorAll(ANNO_PAGE)].filter(element => element.getClientRects().length > 0);
         const pageOf = new Map(pages.map(element => [Number(element.getAttribute('data-pdf-page')), element]));
+        const htmlHosts = [...pageRoot.querySelectorAll(ANNO_HTML)].filter(element => element.getClientRects().length > 0);
         const cache = new Map();
         const resolved = [];
         for (const item of items) {
+          if (item.surface === 'html') {
+            const host = htmlHosts[0];
+            if (!host) continue;
+            let rects = annotationRects(host, item, cache);
+            let landed = false;
+            if (!rects.length && item.status === 'sent') {
+              const changed = annotationAnchorRects(host, item, cache);
+              if (changed) { rects = changed.rects; landed = true; }
+            }
+            if (rects.length) resolved.push({ item, pageEl: host, rects, landed });
+            continue;
+          }
           const stored = Number(item.page) || 1;
           const order = [stored, stored - 1, stored + 1, stored - 2, stored + 2];
           let pageEl = null, rects = [], landed = false;
@@ -445,13 +463,16 @@ export function installDocumentCollaboration(ctx, require) {
         const range = selection.getRangeAt(0);
         if (!range.toString().trim()) return null;
         const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-        const pageEl = startEl?.closest?.(ANNO_PAGE);
+        const pdfPage = startEl?.closest?.(ANNO_PAGE);
+        const htmlHost = pdfPage ? null : startEl?.closest?.(ANNO_HTML);
+        const pageEl = pdfPage || htmlHost;
         if (!pageEl || !annotationRoot().contains(pageEl)) return null;
+        const surface = pdfPage ? 'pdf' : 'html';
         const endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
         if (!pageEl.contains(endEl)) return null;
         const quote = normalizeQuote(range.toString());
         if (!quote) return null;
-        return { range: range.cloneRange(), pageEl, page: Number(pageEl.getAttribute('data-pdf-page')) || 1, quote };
+        return { range: range.cloneRange(), pageEl, surface, page: Number(pageEl.getAttribute('data-pdf-page')) || 1, quote };
       }
       function hideBubble() {
         if (annoBubble) annoBubble.hidden = true;
@@ -540,6 +561,7 @@ export function installDocumentCollaboration(ctx, require) {
         }
         book.add(annoPath, {
           page: info.page,
+          surface: info.surface,
           type,
           quote: info.quote,
           note,
@@ -599,7 +621,7 @@ export function installDocumentCollaboration(ctx, require) {
           const head = document.createElement('div');
           head.className = 'fdc-anno-head';
           const title = document.createElement('b');
-          title.textContent = `#${numbers.get(item.id)} · 第 ${item.page} 页`;
+          title.textContent = `#${numbers.get(item.id)} · ${item.surface === 'html' ? 'Markdown' : `第 ${item.page} 页`}`;
           const kind = document.createElement('em');
           kind.textContent = item.type === 'delete' ? '删除' : '修改';
           const tools = document.createElement('span');
@@ -798,7 +820,7 @@ export function installDocumentCollaboration(ctx, require) {
               continue;
             }
             const nodes = [...record.addedNodes, ...record.removedNodes];
-            if (nodes.some(node => node instanceof Element && (node.matches(ANNO_PAGE) || node.matches(ANNO_TEXT) || node.matches(ANNO_SURFACE) || node.matches('[data-fdc-anno-layer]') || !!node.closest(ANNO_TEXT)))) {
+            if (nodes.some(node => node instanceof Element && (node.matches(ANNO_PAGE) || node.matches(ANNO_TEXT) || node.matches(ANNO_SURFACE) || node.matches(ANNO_HTML) || node.matches('[data-fdc-anno-layer]') || !!node.closest(ANNO_TEXT)))) {
               schedulePaint();
               return;
             }
@@ -933,8 +955,11 @@ export function installDocumentCollaboration(ctx, require) {
         }
         if (model.session(id).enabled && !sidebar.isExpanded()) {
           try {
+            // Never open the file browser for a user who just flipped the switch:
+            // with no document on screen it looked like an unrelated directory
+            // panel popping up. Reveal the sidebar only when it already shows the
+            // document (or the file view) this session is working with.
             if (isDocument(tab?.contentId) || tab?.kind === 'files' || tab?.kind === 'browser') sidebar.toggleExpanded();
-            else sidebar.openTab('files');
           } catch { /* The arriving session may not have adopted its sidebar yet. */ }
         }
         narrowView = 'document';
@@ -972,6 +997,18 @@ export function installDocumentCollaboration(ctx, require) {
         const state = model.session(id);
         const h = React.createElement;
         if (documentSeat) {
+          // The in-house Word editor carries its own annotation toolbar; showing the
+          // PDF-layer toggle next to it duplicates the entry (user 2026-11-28).
+          const wordEditorMounted = !!document.querySelector('[data-sidebar-right-session] .dvw-shell');
+          if (wordEditorMounted) {
+            // The Word editor owns the marks; the header button just toggles its
+            // panel via CustomEvent (same top-right spot as the PDF flow).
+            return h('div', { className:'fdc-control' },
+              h('button', { type:'button', 'data-fdc-anno-toggle':'',
+                title:'列出这份 Word 文档的批注：定位、删除或提交给 AI',
+                onClick:() => window.dispatchEvent(new CustomEvent('dsh-document-view:toggle-marks', { detail: { sessionId: id } })) },
+                '批注'));
+          }
           const count = annotationCount();
           return h('div', { className:'fdc-control' },
             h('button', { type:'button', title:'在文档里划线批注，汇总后一键交给 AI', 'data-fdc-anno-toggle':'',
@@ -979,15 +1016,14 @@ export function installDocumentCollaboration(ctx, require) {
                 if (annoPanel && !annoPanel.hidden) { hidePanel(); return; }
                 openAnnotationPanel(undefined, event.currentTarget);
               } }, count ? `批注 ${count}` : '批注'),
-            state.enabled ? h('button', {
-              type:'button', 'aria-label':'退出文档协作', onClick:() => toggle(id)
-            }, '退出协作') : null);
+            null);
         }
         const icon = h('svg', {width:14,height:14,viewBox:'0 0 16 16',fill:'none','aria-hidden':true},
           h('rect',{x:2,y:2,width:12,height:12,rx:2,stroke:'currentColor'}),h('path',{d:'M9 2v12',stroke:'currentColor'}));
         return h('div', { className:'fdc-control' },
           h('button', { type:'button', 'aria-label':'文档协作模式', 'aria-pressed':state.enabled,
-            title:state.enabled ? '退出文档协作，恢复普通会话布局' : '文档放在中间，对话放在右侧', onClick:() => toggle(id) }, icon, '文档协作'),
+            title:state.enabled ? '退出文档协作，恢复普通会话布局' : '文档放在中间，对话放在右侧', onClick:() => toggle(id) },
+            icon, '文档协作', h('span', { className:'fdc-mode-state' }, state.enabled ? 'on' : 'off')),
           h('button', { type:'button', className:'fdc-settings', ref:anchor, 'aria-label':'文档协作设置', 'aria-haspopup':'dialog', 'aria-expanded':settingsOpen,
             onClick:() => setSettingsOpen(value => !value) }, h('svg',{width:12,height:12,viewBox:'0 0 16 16',fill:'none','aria-hidden':true},h('path',{d:'m4 6 4 4 4-4',stroke:'currentColor',strokeWidth:1.5}))),
           settingsOpen && createPortal(h('div', {className:'fdc-panel',ref:popover,role:'dialog','aria-label':'文档协作选项'}, h('label', null, h('input', { type:'checkbox', checked:model.auto,

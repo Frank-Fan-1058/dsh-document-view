@@ -96,7 +96,7 @@ Select text in the Word / PDF / PowerPoint page and a small toolbar appears:
 The **Annotate N** button in the document toolbar opens the review list: jump to a mark, edit the comment, delete it. **Send to AI** turns the whole list into one structured message (file path, page, exact target text, surrounding context, request, working conventions) in the right-hand conversation. The agent edits the original file, and the native preview follows the disk change. Annotations are kept per file path in browser storage, so a refresh or restart keeps them.
 
 > Excel previews are an in-plugin canvas without a text layer, so they are outside this version.
-> Manual Word editing is not part of this release: the preview toolbar already has an "open in app" control that hands the file to Word / WPS; saving there refreshes the preview.
+> Word editing is not part of this release: the preview toolbar already has an "open in app" control that hands the file to Word / WPS; saving there refreshes the preview. **Markdown is editable in the editor itself — see section 7.**
 
 ### 3. See where the edit landed
 
@@ -114,7 +114,7 @@ Each mark is resolved on its own; a mark without surrounding context is reported
 
 The arrow next to the toggle opens settings:
 
-- **Auto-enter on document view** (off by default) — fires only when *you* click a file or file tab; background file operations never open it. After you exit manually, the same file will not re-open repeatedly.
+- **Auto-enter on document view** (on by default) — fires only when *you* click a file or file tab; background file operations never open it. After you exit manually, the same file will not re-open repeatedly. Turning it on while no document is open no longer opens the file browser for you: the split appears the next time you open a document.
 - **Document-first / Balanced / Chat-first** presets, saved per session.
 - **Auto update / Paused** — reuses the host native file watcher. Pause when you want to read carefully; resuming shows the latest content while preserving the native viewer page and zoom state.
 
@@ -124,14 +124,58 @@ When the window is too narrow it switches to a single-column **Document / Chat**
 
 ### 6. Native all the way down
 
-Rendering, editing, saving and preview of Markdown, PDF, Word, Excel, PowerPoint and local HTML files remain entirely with DSH own viewers and Office engine. The plugin **never reads, writes or uploads your files** and reimplements no editing feature. Disable it and the default layout returns.
+Rendering, conversion and preview of PDF, Word, Excel, PowerPoint and local HTML files stay entirely with DSH own viewers and Office engine, and no Office feature is reimplemented. There are exactly two exceptions: **Markdown editing** (section 7) and **Word paragraph text editing** (section 8) — the host ships no editing surface for either, so the plugin provides one. Disable the plugin and the default layout, and the read-only previews, return.
+
+### 7. Edit Markdown in place
+
+A `.md` file opens in an editor tab instead of the read-only text preview. Edit, then press **Ctrl/Cmd+S** (or **Save**); the file on disk changes immediately and the agent sees the new content at once.
+
+- **Markdown only** — `.md` and `.markdown`. PDF, Excel, PowerPoint and HTML stay read-only, exactly as before; Word is section 8.
+- **Inside the workspace only** — a save is refused when the path leaves the session workspace, when the resolved file is not Markdown, and when the text exceeds 4 MB.
+- **Never clobbers a newer file** — the editor remembers the digest of what it opened. If the file changed underneath it (the agent edited it, another window saved it), the save is refused with a conflict rather than overwriting; reload to get the newer text.
+- **Byte-faithful** — text is decoded as UTF-8 and written back unchanged, including a byte-order mark and CRLF endings. A file that is not valid UTF-8 opens read-only.
+- **Refusals are explained** — the editor says why it cannot save instead of silently discarding your work.
+
+### 8. Edit Word text in place
+
+A `.docx` opens as a **page**: laid out on the document's own paper size and style table, with the text edited in place. **Ctrl/Cmd+S** (or **Save**) writes the file back.
+
+> **With `superdoc` installed, `.docx` opens in SuperDoc instead** — a more Word-like editor, see section 9. The page view below stays available through the tab's viewer switcher.
+
+- **Looks like the document, not like a form** — paper size and margins come from the package's `sectPr`; size, weight, colour, alignment, indents, spacing and highlighting come from its own `styles.xml` plus each paragraph's direct formatting. Tables are rebuilt as tables, and explicit page breaks split the sheet. The page scales to the panel width by default; the zoom button returns it to 100%.
+- **Character formatting is editable** — select text and use the toolbar for bold, italic, underline, strikethrough, size, colour, highlight and **clear formatting** (**Ctrl/Cmd+B / I / U**). Each property is written into that run's own `w:rPr`, so everything else Word declared there (font, language, spacing) survives untouched.
+- **It is an approximation** — it matches the document's font, size, spacing, indents, alignment and table structure; it does not reflow pages or recompute line breaking and columns. For the real pagination, use the rendered preview.
+- **Edits are marked** — edited paragraphs carry a pale highlight and a left bar, the footer counts unsaved changes, and **Revert** puts the file's own text back.
+- **Read-only paragraphs are shown in place** — a paragraph holding an image, a field, a tab, a line break, a comment or revision mark, or a text box is dimmed and badged 只读 (hover for the reason); the **只读段落** button folds them into one line.
+
+- **Text only, never the layout** — v1 edits the text of plain paragraphs in the Word body, table cells included. A paragraph holding an image, a field, a tab, a line break, a comment or revision mark, or a text box is marked read-only with its reason instead of being rewritten.
+- **Every other byte is copied verbatim** — a Word file is a zip package; only the document XML part is replaced, so images and every other part keep their original compressed bytes and cannot drift.
+- **Formatting follows the text, it is no longer flattened** — Word splits a mixed-format paragraph into several runs; the editor remembers each run's own formatting, so typing and formatting only touch the run they belong to and the rest of the paragraph keeps its look. The one exception: deleting or pasting across a run boundary lets the browser merge two pieces of text, and the merged part follows the neighbouring run's formatting.
+- **The same three guards** — inside the session workspace, the same content-digest conflict check, and a same-directory temporary file with an atomic rename.
+- **Macro documents are refused** — a document holding `vbaProject.bin` is not written back, so macros and signatures survive.
+- **The rendered preview is one click away** — the built-in Word renderer is still registered; the viewer switcher in the tab toolbar flips back to it, where annotations work as before.
+
+The exact host services this depends on are listed in the [compatibility notes](docs/COMPATIBILITY.md).
+
+### 9. Edit Word with SuperDoc (optional, install locally)
+
+With `superdoc` installed, `.docx` opens in SuperDoc's editor by default: a real Word-like toolbar (styles, fonts, tables, comments, track changes, find and replace) with far higher layout fidelity than the approximate page view of section 8.
+
+```sh
+pnpm add superdoc    # run inside the DSH profile directory, then restart DSH
+```
+
+- **Works without it** — when `superdoc` is missing the plugin explains how to install it and keeps using the section-8 page view and the built-in rendered preview. Nothing breaks.
+- **The engine is not redistributed here** — SuperDoc's editor is MIT, but the engine that does the real work, `@superdoc/docx-engine`, is proprietary commercial software whose licence forbids us to redistribute it. The plugin therefore only reads it at runtime from the `node_modules` already on your machine: no bundling, no mirroring, no resale.
+- **This plugin ships under MIT** (it briefly moved to AGPL; reverted 2026-11-28. SuperDoc support is parked — see below).
+- **Commercial use** — production business use of SuperDoc may require an agreement with SuperDoc (see their pricing page); the engine terms live in `DOCX-ENGINE-LICENSE.md` inside the dependency.
 
 ## Privacy & security
 
 The plugin touches your workspace UI, so every claim below is verifiable from the source:
 
-- **No network calls** — no `http(s)://` address, `XMLHttpRequest` or `WebSocket`. The single `fetch` reads the HTML file you just opened, through the host's own local `dsh-resource://` protocol.
-- **No file reads or writes** — no filesystem or editor read/write APIs. Annotations only read the selected text from the rendered page text layer; the original file is never opened.
+- **No outbound requests** — the package contains no `http(s)://` address, no `XMLHttpRequest` and no `WebSocket`. Every request is same-origin and relative: reading the HTML file you just opened through the host's own local `dsh-resource://` protocol; POSTing a save to this plugin's own host route under `/api` (Markdown text, or the raw bytes of the Word package); and, when you open a Word file, one availability probe plus the static assets of **the `superdoc` already installed on your machine** (`/api/dsh-document-view/superdoc/*`, read-only). SuperDoc ships with telemetry on by default; this plugin turns it off explicitly (`telemetry: { enabled: false }`).
+- **Exactly two kinds of file write, and only when you ask** — the host half can write `.md` / `.markdown` and `.docx` inside the session workspace, when you press Save in the editor; for Word it replaces only the document XML part and copies every other part byte for byte. Annotations still only read the selected text from the rendered page text layer; no other file is opened or modified.
 - **No credentials** — no API keys, tokens, passwords, cookies, `.env` or config files ship in the package.
 - **Two local stores only** — `dsh.document-view.v1` holds the auto-enter toggle and per-session ratios; `dsh.document-view.annotations.v2/` holds one key per annotation (file path, page, quoted text, request, status), so several windows can add marks without overwriting each other. Both stay in browser `localStorage`; nothing is uploaded or written back to a file.
 - **Narrow CSS scope** — all styles are scoped to the plugin own `[data-fdc-*]` attributes. No host components are moved, cloned or remounted; only the window grid geometry changes.
@@ -142,6 +186,10 @@ See [SECURITY.md](SECURITY.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md
 
 - [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness) Desktop / Web, verified on **v0.2.2-rc.5**.
 - Node.js >= 20 — **only for rebuilding from source**; not needed to install or use.
+- **Markdown editing needs the configurable document preview registry** (`documentPreviews`). On a DSH build that does not expose it, the plugin keeps the built-in read-only preview and simply shows no editor; nothing else changes.
+- **Word editing needs that registry plus the save route** — without `connection.fetch.register` no editor appears and the read-only preview stays.
+- **The SuperDoc view needs `superdoc` installed locally** (`pnpm add superdoc`, then restart DSH). Without it the plugin falls back to its own page view and the rendered preview; it never fetches the engine from the network.
+- **Licence** — this plugin is **MIT**. SuperDoc support is parked (not loaded by default); see [NOTICE.md](NOTICE.md).
 - **Host requirement declared**: `dsh.engines.dsh = ">=0.2.2-rc.3"` (verified through rc.5). On older DSH versions the host refuses the install with `incompatible-version` instead of loading a plugin that would blank the page. Granular boundaries are in the [compatibility notes](docs/COMPATIBILITY.md).
 
 > The plugin relies on the host DOM structure and slot names. If a DSH upgrade changes them, the plugin **disables itself safely and the page keeps working** (no white screen). Re-verify with the [upgrade checklist](docs/COMPATIBILITY.md).
@@ -184,6 +232,8 @@ node scripts/verify.mjs
 
 > `file:` dependencies are physical copies: after editing source, remove `node_modules/<package>` and reinstall so the running copy updates.
 
+**Optional: Word-like Word editing** — run `pnpm add superdoc` inside the DSH profile directory and restart DSH; the plugin then makes SuperDoc the default `.docx` view (see [section 9](#9-edit-word-with-superdoc-optional-install-locally)). Skipping this changes nothing else.
+
 ## Usage
 
 1. Open a file in the right sidebar (Markdown / PDF / Office).
@@ -218,7 +268,7 @@ Want more people to find it inside DSH? See **[docs/PUBLISHING.md](docs/PUBLISHI
 
 ## License
 
-[MIT](LICENSE) © 2026 dsh-document-view contributors
+[MIT](LICENSE) © 2026 dsh-document-view contributors · third-party licences in [NOTICE.md](NOTICE.md)
 
 ---
 

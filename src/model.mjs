@@ -23,13 +23,17 @@ export function solveColumns(width, sidebar, ratio) {
 export class CollaborationState {
   constructor(storage) {
     this.storage = storage;
-    this.auto = false;
+    this.auto = true;
     this.sessions = Object.create(null);
     this.counts = new Map();
     this.dirty = new Set();
     try {
       const saved = JSON.parse(storage?.getItem(STORAGE_KEY) || '{}');
-      this.auto = saved.auto === true;
+      // `autoSource: 'user'` records a deliberate click on the checkbox. Older
+      // records only stored the boolean, and an old save bug could persist
+      // `false` without anybody clicking, so a legacy record keeps the shipped
+      // default (on) until the user sets it again.
+      this.auto = saved.autoSource === 'user' ? saved.auto !== false : true;
       for (const [id, value] of Object.entries(saved.sessions || {})) {
         if (!value || typeof value !== 'object') continue;
         this.sessions[id] = {
@@ -52,8 +56,13 @@ export class CollaborationState {
       let remote = {};
       try { remote = JSON.parse(this.storage.getItem(STORAGE_KEY) || '{}'); } catch { /* treat as empty */ }
       const sessions = { ...(remote.sessions || {}) };
-      let auto = remote.auto === true;
-      if (this.dirty.has('auto')) auto = this.auto;
+      // Absent means "never touched" and must keep the documented default (on).
+      // Writing `remote.auto === true` here silently persisted `false` whenever any
+      // other edit (a dragged divider) triggered a save, which turned the
+      // auto-enter toggle off by itself.
+      let auto = remote.auto !== false;
+      let autoSource = remote.autoSource === 'user' ? 'user' : undefined;
+      if (this.dirty.has('auto')) { auto = this.auto; autoSource = 'user'; }
       for (const id of this.dirty) {
         if (id === 'auto') continue;
         sessions[id] = this.session(id);
@@ -69,7 +78,7 @@ export class CollaborationState {
           suppressed: typeof value.suppressed === 'string' ? value.suppressed : '',
         };
       }
-      this.storage.setItem(STORAGE_KEY, JSON.stringify({ auto, sessions }));
+      this.storage.setItem(STORAGE_KEY, JSON.stringify({ auto, ...(autoSource ? { autoSource } : {}), sessions }));
       this.dirty.clear();
       return true;
     } catch { return false; }
@@ -78,7 +87,7 @@ export class CollaborationState {
   reload() {
     try {
       const remote = JSON.parse(this.storage?.getItem(STORAGE_KEY) || '{}');
-      if (!this.dirty.has('auto')) this.auto = remote.auto === true;
+      if (!this.dirty.has('auto')) this.auto = remote.autoSource === 'user' ? remote.auto !== false : true;
       const sessions = {};
       for (const [id, value] of Object.entries(remote.sessions || {})) {
         if (!value || typeof value !== 'object') continue;
