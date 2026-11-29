@@ -385,11 +385,14 @@ console.log('== word panel layout ==');
   check('desk paints a literal grey behind the paper', deskLine.includes('background:#e9ecf1') && !deskLine.includes('var(--'));
   check('pages sit in a measured, scaled sheet', source.includes("'.dvw-fit {") && source.includes("'.dvw-sheet {"));
   const client = readFileSync(root + 'client.js', 'utf8');
-  check('sheet is scaled with a transform', client.includes("transform: 'scale(' + zoom + ')'"));
-  check('spacer reserves the scaled size', client.includes('Math.round(sheetSize.width * zoom)')
+  check('sheet is scaled with a transform', client.includes('transform:scale(var(--dvw-zoom, 1))'));
+  check('spacer reserves the scaled size', client.includes('--dvw-sheet-w')
+    && client.includes('--dvw-sheet-h')
     // Height is quantised to the 2px grid (round up) so sub-pixel drift can
-    // never summon a scrollbar: ceil(h*z/2)*2.
-    && client.includes('Math.ceil((sheetSize.height * zoom) / 2) * 2'));
+    // never summon a scrollbar: ceil(h/2)*2, then scaled by the CSS calc().
+    && client.includes('Math.ceil(sheetSize.height / 2) * 2')
+    // The zoom itself must NOT be React state driving per-render layout.
+    && !client.includes("transform: 'scale(' + zoom + ')'"));
   check('sheet style carries no zoom property', !client.includes("paddingLeft: twips(page.marginLeft),\n      zoom,"));
 }
 
