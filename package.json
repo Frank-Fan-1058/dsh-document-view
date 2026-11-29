@@ -24,6 +24,7 @@
     "SECURITY.md",
     "CHANGELOG.md",
     "icon.svg",
+    "assets",
     "locale/*.json",
     "docs",
     "src",
@@ -62,6 +63,8 @@
   "homepage": "https://github.com/Frank-Fan-1058/dsh-document-view#readme",
   "license": "MIT",
   "dependencies": {
+    "@milkdown/crepe": "^7.23.0",
+    "@milkdown/kit": "^7.23.0",
     "superdoc": "^2.35.0"
   },
   "dsh": {
@@ -74,5 +77,8 @@
     "engines": {
       "dsh": ">=0.2.2-rc.3"
     }
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

@@ -568,6 +568,10 @@ const MARKDOWN_SAVE_ROUTE = 'api/dsh-document-view/saveText';
 /** Suffixes this implementation claims. */
 const MARKDOWN_EXTENSIONS = ['md', 'markdown'];
 
+/** App-relative routes serving the Milkdown (Crepe) WYSIWYG bundle (see src/milkdown-assets.mjs). */
+const MILKDOWN_JS = 'api/dsh-document-view/milkdown/milkdown-crepe.js';
+const MILKDOWN_CSS = 'api/dsh-document-view/milkdown/milkdown-crepe.css';
+
 /** Refuse to open a file larger than this in the editor; the Host enforces its own cap too. */
 const MARKDOWN_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -660,6 +664,45 @@ async function saveMarkdownText({ sessionId, path, text, baseDigest }) {
 }
 
 /**
+ * Load the Milkdown Crepe bundle over this plugin's local asset routes.
+ *
+ * The bundle is an ESM file built ahead of time into the plugin's `assets/`
+ * directory; it is fetched as a blob and imported dynamically so the plugin's
+ * own client stays small and nothing here needs an import map. The stylesheet
+ * is injected once as a `<link>`. Returns undefined when either file cannot be
+ * fetched — the caller then falls back to the plain-text editor.
+ * @returns the Crepe class, or undefined when unavailable.
+ */
+async function loadMilkdown() {
+  const existing = globalThis.__dshDocumentViewMilkdown;
+  if (existing !== undefined) return existing;
+  const promise = (async () => {
+    const [jsResponse, cssResponse] = await Promise.all([
+      fetch(MILKDOWN_JS, { credentials: 'same-origin' }),
+      fetch(MILKDOWN_CSS, { credentials: 'same-origin' })
+    ]);
+    if (!jsResponse.ok || !cssResponse.ok) throw new Error('milkdown assets unavailable');
+    if (!document.getElementById('dsh-document-view-milkdown-style')) {
+      const link = document.createElement('link');
+      link.id = 'dsh-document-view-milkdown-style';
+      link.rel = 'stylesheet';
+      link.href = URL.createObjectURL(await cssResponse.blob());
+      document.head.appendChild(link);
+    }
+    const source = await jsResponse.text();
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    const module = await import(/* ignore */ url);
+    URL.revokeObjectURL(url);
+    const Crepe = module && (module.Crepe ?? module.default?.Crepe ?? module.default);
+    if (typeof Crepe !== 'function') throw new Error('milkdown bundle has no Crepe export');
+    return Crepe;
+  })();
+  promise.catch(() => { /* the fallback path handles it; keep the cache clean */ });
+  globalThis.__dshDocumentViewMilkdown = promise;
+  return promise;
+}
+
+/**
  * Build the document body component from the host's React copy.
  * @param React - the `react` module handed to this bundle.
  * @returns the component registered under {@link MARKDOWN_EDITOR_ID}.
@@ -696,7 +739,13 @@ function createMarkdownEditorBody(React) {
     const [dirty, setDirty] = useState(false);
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState('');
+    const [mode, setMode] = useState('wysiwyg'); // 'wysiwyg' | 'text'
+    const [engine, setEngine] = useState('loading'); // 'loading' | 'milkdown' | 'plain'
     const base = useRef({ text: source });
+    const milkdownRef = useRef(null);
+    const rootRef = useRef(null);
+    const dirtyRef = useRef(false);
+    dirtyRef.current = dirty;
 
     // A reload of the same file replaces the buffer only when nothing is unsaved;
     // an edit in progress is never thrown away by a background refresh.
@@ -705,6 +754,66 @@ function createMarkdownEditorBody(React) {
       base.current = { text: source };
       setDraft(source);
     }, [source, dirty]);
+
+    // Resolve the WYSIWYG engine once: the Milkdown route either answers with
+    // the bundle (mode stays 'wysiwyg') or it does not and we degrade to the
+    // plain-text editor without asking anyone anything.
+    useEffect(() => {
+      let alive = true;
+      loadMilkdown().then(Crepe => {
+        if (alive) setEngine(Crepe === undefined ? 'plain' : 'milkdown');
+      }).catch(() => {
+        if (alive) { setEngine('plain'); setMode('text'); }
+      });
+      return () => { alive = false; };
+    }, []);
+
+    // Mount Milkdown into the root div and keep `draft` in sync with its output.
+    useEffect(() => {
+      if (engine !== 'milkdown' || mode !== 'wysiwyg') return undefined;
+      const root = rootRef.current;
+      if (!root) return undefined;
+      let crepeInstance = null;
+      let cancelled = false;
+      let pullTimer = 0;
+      Promise.resolve().then(async () => {
+        const Crepe = await loadMilkdown();
+        if (cancelled || Crepe === undefined || rootRef.current === null) return;
+        crepeInstance = new Crepe({ root: rootRef.current, defaultValue: draft });
+        await crepeInstance.create();
+        if (cancelled) return;
+        milkdownRef.current = crepeInstance;
+        // Crepe has no cheap change event exposed at this integration level, so
+        // poll the serialized markdown and only touch React state on real
+        // changes; `getMarkdown()` is synchronous-fast for typical files.
+        let last = draft;
+        pullTimer = window.setInterval(() => {
+          if (milkdownRef.current === null) return;
+          Promise.resolve(milkdownRef.current.getMarkdown()).then(text => {
+            if (typeof text !== 'string' || text === last) return;
+            last = text;
+            setDraft(text);
+            setDirty(true);
+          }).catch(() => { /* editor tearing down */ });
+        }, 350);
+      }).catch(error => {
+        if (!cancelled) {
+          console.warn('[dsh-document-view] Milkdown failed to start; falling back to plain text:', error);
+          setEngine('plain');
+          setMode('text');
+        }
+      });
+      return () => {
+        cancelled = true;
+        if (pullTimer !== 0) window.clearInterval(pullTimer);
+        milkdownRef.current = null;
+        try { crepeInstance?.destroy(); } catch { /* already gone */ }
+      };
+    // `draft` is deliberately not a dependency: the instance is mounted once per
+    // file/mode and pulls its own updates; re-running it on every keystroke would
+    // rebuild the editor mid-typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [engine, mode]);
 
     const save = useCallback(async () => {
       if (!target) { setStatus('这份文件没有会话，不能保存'); return; }
@@ -746,22 +855,49 @@ function createMarkdownEditorBody(React) {
       return h('div', { style: notice }, '只支持编辑 Markdown 文件。');
     }
 
-    return h('div', { style: shell },
-      h('div', { style: bar },
-        h('button', {
-          type: 'button', style: button, disabled: busy,
-          onClick: () => { void save(); },
-          title: 'Ctrl+S',
-        }, dirty ? '保存 *' : '保存'),
-        h('button', {
-          type: 'button', style: button, disabled: !dirty || busy,
-          onClick: () => { setDraft(base.current.text); setDirty(false); setStatus('已还原'); },
-        }, '还原'),
-        h('span', { style: statusStyle }, status || (dirty ? '有未保存的修改' : '')),
-      ),
-      h('textarea', {
-        style: area, value: draft, spellCheck: false, wrap: 'off', onKeyDown,
-        onChange: event => { setDraft(event.target.value); setDirty(true); },
+    const toolbar = h('div', { style: bar },
+      h('button', {
+        type: 'button', style: button, disabled: busy,
+        onClick: () => { void save(); },
+        title: 'Ctrl+S',
+      }, dirty ? '保存 *' : '保存'),
+      h('button', {
+        type: 'button', style: button, disabled: !dirty || busy,
+        onClick: () => {
+          setDraft(base.current.text);
+          setDirty(false);
+          // Reset the WYSIWYG surface to the restored text too.
+          if (engine === 'milkdown' && mode === 'wysiwyg' && milkdownRef.current !== null) {
+            const instance = milkdownRef.current;
+            try { instance.destroy?.(); } catch { /* already gone */ }
+            milkdownRef.current = null;
+            setEngine('loading');
+            Promise.resolve().then(() => setEngine('milkdown'));
+          }
+        },
+      }, '还原'),
+      engine === 'milkdown' ? h('button', {
+        type: 'button', style: { ...button, ...(mode === 'wysiwyg' ? { background: '#2563eb1a', borderColor: '#2563eb66' } : {}) },
+        onClick: () => setMode(mode === 'wysiwyg' ? 'text' : 'wysiwyg'),
+        title: '切换所见即所得 / 源码',
+      }, mode === 'wysiwyg' ? '源码' : '所见即所得') : null,
+      h('span', { style: statusStyle }, status || (dirty ? '有未保存的修改' : '')),
+    );
+
+    if (engine === 'plain' || mode === 'text') {
+      return h('div', { style: shell }, toolbar,
+        h('textarea', {
+          style: area, value: draft, spellCheck: false, wrap: 'off', onKeyDown,
+          onChange: event => { setDraft(event.target.value); setDirty(true); },
+        }),
+      );
+    }
+    // engine 'loading' | 'milkdown' in wysiwyg mode — Milkdown mounts into the div.
+    return h('div', { style: shell }, toolbar,
+      h('div', {
+        ref: rootRef,
+        style: { flex: 1, minHeight: 0, overflow: 'auto', padding: '12px 14px' },
+        onKeyDown,
       }),
     );
   };

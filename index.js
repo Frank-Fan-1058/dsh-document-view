@@ -12,6 +12,7 @@ import { promises as fsp } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { installSuperdocAssets } from './src/superdoc-assets.mjs';
+import { installMilkdownAssets } from './src/milkdown-assets.mjs';
 
 export const name = 'dsh-document-view';
 
@@ -368,6 +369,7 @@ export function apply(ctx) {
       return;
     }
     scope.effect(() => installSuperdocAssets(scope, { logger: console }), 'dsh-document-view: superdoc assets');
+    scope.effect(() => installMilkdownAssets(scope, { logger: console }), 'dsh-document-view: milkdown assets');
   });
 
   ctx.inject(['connection', 'fs', 'sandboxPolicy', 'sessions'], scope => {

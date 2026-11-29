@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 未发布（Milkdown 所见即所得 Markdown 编辑器）
+
+**Markdown 编辑器升级为所见即所得**（用户目标：Word 与 Markdown 编辑体验统一）：此前 `.md` 文件只有纯文本 textarea 就地编辑。现在默认以 [Milkdown Crepe](https://milkdown.dev)（MIT，基于 ProseMirror）渲染所见即所得界面，工具条加「源码 / 所见即所得」切换按钮；Milkdown 资产加载失败或启动异常时自动降级回原纯文本编辑器，不弹错不打断。
+
+- 分发：Crepe 打包为自包含 ESM（`assets/milkdown-crepe.js`，2.7 MB，esbuild 预构建）+ 全量主题样式（`assets/milkdown-crepe.css`，1.5 MB，字体 dataurl 内联），由宿主新只读路由 `GET /api/dsh-document-view/milkdown/*` 供出（模式复用 superdoc-assets：`cache-control: immutable`、GET/HEAD、`requestBody: buffered`）；客户端 fetch 后以 blob URL 动态 `import()`，无需 importmap、无外部请求。
+- 保存链路不变：仍走 `saveText` 路由 + `baseDigest` 乐观锁；所见即所得界面以 350ms 轮询 `crepe.getMarkdown()` 反向同步到 React 状态，仅真实变化才置脏。
+- `package.json` `files` 白名单加 `assets`；NOTICE.md 补 Milkdown/ProseMirror/CodeMirror MIT 许可声明。
+
 ## 1.3.1（2026-11-29）
 
 **Word 编辑：修复「删一字光标跳到段首」**（用户反馈 Backspace 删一个字光标跑到第一格）：此前按 Backspace 交给浏览器改写 DOM 后再从 DOM 反推光标，删空一个 run（span）时浏览器会把选区设成父节点 offset 0，反推就得到段首。现在 `Backspace`/`Delete` 在 `onKeyDown` 里拦截，改为**数据模型删字**（新导出 `deleteText`：含跨 run 合并与段首/段尾边界处理），删除后按模型偏移精确放置光标。verify 新增 deleteText 单元与源码断言。

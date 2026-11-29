@@ -744,8 +744,9 @@ check('client.js fetches only local resources', (() => {
   const calls = client.match(/\bfetch\(/g) || [];
   if (calls.length === 0) return true;
   // Local only: the host's own dsh-resource:// protocol for the file you already
-  // opened, and this plugin's own same-origin save route (a doc-relative path).
-  return !/fetch\((?!address|MARKDOWN_SAVE_ROUTE|DOCX_SAVE_ROUTE|DOCX_READ_ROUTE)/.test(client) && client.includes('dsh-resource://');
+  // opened, this plugin's own same-origin save route (a doc-relative path), and
+  // the Milkdown asset routes (also this plugin's own same-origin routes).
+  return !/fetch\((?!address|MARKDOWN_SAVE_ROUTE|DOCX_SAVE_ROUTE|DOCX_READ_ROUTE|MILKDOWN_JS|MILKDOWN_CSS)/.test(client) && client.includes('dsh-resource://');
 })());
 check('client.js has no hardcoded local path', !/[A-Za-z]:\\|C:\/Users|\/Users\//.test(client));
 check('client.js inlines CSS (no external stylesheet)', !/\.css['"]\s*\)/.test(client) && client.includes('style.textContent'));
