@@ -2743,7 +2743,14 @@ function ensureWordEditorStyles() {
     '.dvw-banner { flex:none; padding:6px 10px; font-size:12px; background:#fff6e5; color:#8a5a00;',
     ' border-bottom:1px solid #f0d9a8; }',
     '.dvw-banner.is-error { background:#fdecec; color:#9b1c1c; border-bottom-color:#f3c2c2; }',
-    '.dvw-scroll { flex:1; min-height:0; overflow-y:scroll; overflow-x:auto; scrollbar-gutter:stable; padding:14px 16px 24px; background:#e9ecf1; }',
+    // The scroller is a column flexbox so its single child is centred by the
+    // flex algorithm, which positions the child using its painted size. With a
+    // plain block, `margin:0 auto` measured the *unzoomed* width (794px) against
+    // a 718px box, found no free space, gave up — and the page sat left of centre
+    // with a wide strip on the right (user 2026-11-29 「没居中，两边间距不一样」).
+    // `safe` keeps an over-wide page reachable while the first fit is computed.
+    '.dvw-scroll { flex:1; min-height:0; display:flex; flex-direction:column; align-items:safe center; background:#e9ecf1;',
+    ' overflow-y:scroll; overflow-x:auto; scrollbar-gutter:stable; padding:14px 16px 24px; }',
     // Zoom is a CSS custom property on the scroller, set imperatively by JS —
     // it is NOT React state driving layout. Every scaled box derives its size
     // from the same variable via calc(), so a zoom change mutates two style
@@ -2755,7 +2762,7 @@ function ensureWordEditorStyles() {
     // what flashed while pointing at a paragraph or a table cell. `zoom` is a
     // layout-level scale: text stays crisp, repaints stay local to the edited
     // element, and the sheet still derives its size from the same variable.
-    '.dvw-fit { margin:0 auto; flex:none; width:max-content; }',
+    '.dvw-fit { flex:none; width:max-content; }',
     '.dvw-sheet { display:flex; flex-direction:column; align-items:flex-start; gap:14px; width:max-content; }',
     '.dvw-page { flex:none; background:#fff; border-radius:2px;',
     ' box-shadow:0 1px 2px #00000014, 0 6px 18px #00000012; color:#1f2328; }',

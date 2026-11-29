@@ -419,8 +419,14 @@ console.log('== word panel layout ==');
     client.includes("boxSizing: 'border-box',")
     && !client.includes("boxSizing: 'content-box',")
     && client.includes('A4 rendered 975px wide instead of 793.7px'));
+  // Auto margins on a zoomed block measured the unzoomed width and gave up, so
+  // the paper sat left of centre (2026-11-29). The scroller centres it now.
+  check('the paper is centred by the flex algorithm, not by auto margins',
+    client.includes('display:flex; flex-direction:column; align-items:safe center;')
+    && client.includes("'.dvw-fit { flex:none; width:max-content; }'")
+    && !client.includes("'.dvw-fit { margin:0 auto;"));
   check('fit wrapper keeps no second copy of the measurement',
-    client.includes("'.dvw-fit { margin:0 auto; flex:none; width:max-content;")
+    client.includes("'.dvw-fit { flex:none; width:max-content; }'")
     && !client.includes('--dvw-sheet-w')
     && !client.includes('--dvw-sheet-h')
     // Fit-to-width has to scale up on a wide panel as well: capping at 100%
