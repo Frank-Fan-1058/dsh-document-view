@@ -2773,8 +2773,14 @@ function ensureWordEditorStyles() {
     '.dvw-lock { font-size:10px; color:var(--dsw-alias-label-quaternary,#a4a9b1); background:#00000008;',
     ' border-radius:4px; padding:0 4px; margin-left:6px; cursor:help; user-select:none; }',
     '.dvw-skip { font-size:11px; color:var(--dsw-alias-label-quaternary,#a4a9b1); padding:2px 3px; }',
-    '.dvw-table { border-collapse:collapse; width:100%; table-layout:fixed; margin:2px 0; }',
-    '.dvw-td { border:1px solid #c6ccd5; padding:1px 6px; vertical-align:top; }',
+    // `height:1px` + `height:inherit` + a full-height paragraph is the only way to
+    // make a cell's editable block fill the cell. Without it the paragraph is one
+    // text line tall and a click on the rest of the cell lands on the <td>, which
+    // is not editable — so no caret appears at all (user 2026-11-29 「光标还是
+    // 进不去编辑的那个元素模块」: clicking a cell to edit it did nothing).
+    '.dvw-table { border-collapse:collapse; width:100%; table-layout:fixed; margin:2px 0; height:1px; }',
+    '.dvw-td { border:1px solid #c6ccd5; padding:1px 6px; vertical-align:top; height:inherit; }',
+    '.dvw-td > .dvw-p { height:100%; }',
     '.dvw-foot { flex:none; padding:4px 10px; font-size:11px;',
     ' color:var(--dsw-alias-label-tertiary,#8a8f98); border-top:1px solid var(--dsw-alias-border-l3,#e3e3e3); }',
     // Marks mirror the PDF flow: an annotated paragraph gets a soft tint and a
@@ -4197,6 +4203,21 @@ function createWordEditorBody(React, options) {
       ? { transform: 'scale(' + zoom + ')', transformOrigin: 'top left' }
       : undefined;
 
+    /**
+     * A click on a cell's border or padding lands on the <td>, not on the text,
+     * so nothing happens. Put the caret at the end of that cell's text instead —
+     * what Word does when you click a cell.
+     */
+    const focusCell = event => {
+      if (event.target !== event.currentTarget) return;
+      const host = event.currentTarget.querySelector('.dvw-p[contenteditable="true"]');
+      if (host === null) return;
+      event.preventDefault();
+      host.focus();
+      const text = host.textContent === null ? '' : host.textContent;
+      placeCaret(host, text.length, text.length);
+    };
+
     const renderBlock = block => {
       if (block.kind === 'block') return renderParagraph(block.paragraph, block.index);
       const rows = [...block.rows.entries()].sort((left, right) => left[0] - right[0]);
@@ -4211,7 +4232,7 @@ function createWordEditorBody(React, options) {
           grid.map((width, column) => h('col', { key: 'g' + column, style: { width: twips(width) + 'px' } }))),
         h('tbody', null, rows.map(([rowIndex, cells]) => h('tr', { key: 'r' + rowIndex },
           [...cells.entries()].sort((left, right) => left[0] - right[0]).map(([cellIndex, items]) => h('td', {
-            className: 'dvw-td', key: 'c' + cellIndex,
+            className: 'dvw-td', key: 'c' + cellIndex, onMouseDown: focusCell,
             colSpan: items[0].paragraph.table.span > 1 ? items[0].paragraph.table.span : undefined,
             style: borders === undefined ? undefined : borders.cell,
           }, items.map(item => renderParagraph(item.paragraph, item.index)))),

@@ -411,6 +411,10 @@ console.log('== word panel layout ==');
   // The diagnostics that found the 2026-11-29 fit bug were temporary; a leftover
   // call site would throw on panel mount and be swallowed by a try/catch.
   check('no leftover diagnostics helper is called', !client.includes('diagReport') && !client.includes('probeLayoutZoom'));
+  // A cell's editable block has to fill the cell, otherwise clicking the cell
+  // misses the paragraph and no caret appears (bug reported 2026-11-29).
+  check('a table cell is clickable everywhere, not just on its text',
+    client.includes("'.dvw-td > .dvw-p { height:100%; }'") && client.includes('onMouseDown: focusCell'));
   check('the page box is the paper, margins included',
     client.includes("boxSizing: 'border-box',")
     && !client.includes("boxSizing: 'content-box',")
