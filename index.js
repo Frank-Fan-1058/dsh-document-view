@@ -18,6 +18,7 @@ export const name = 'dsh-document-view';
 /** Exact Fetch routes on the shared `/api` channel; only the owner principal reaches them. */
 const SAVE_TEXT_ROUTE = '/api/dsh-document-view/saveText';
 const SAVE_BYTES_ROUTE = '/api/dsh-document-view/saveBytes';
+const READ_BYTES_ROUTE = '/api/dsh-document-view/readBytes';
 
 /** Suffixes each route accepts, matching the client editors' registry claims. */
 const TEXT_EXTENSIONS = ['md', 'markdown'];
@@ -134,7 +135,7 @@ async function writeBytesAtomic(hostPath, bytes, mode) {
 async function resolveTarget(scope, sessionId, path, request, extensions, label) {
   if (typeof sessionId !== 'string' || sessionId === '') return { error: json({ ok: false, error: '缺少 sessionId' }, 400) };
   if (typeof path !== 'string' || path === '') return { error: json({ ok: false, error: '缺少文件路径' }, 400) };
-  if (!hasExtension(path, extensions)) return { error: json({ ok: false, error: '只允许写回' + label }, 415) };
+  if (!hasExtension(path, extensions)) return { error: json({ ok: false, error: '只允许' + label }, 415) };
 
   const session = scope.sessions.get(sessionId);
   if (!session) return { error: json({ ok: false, error: '会话不存在或已关闭' }, 404) };
@@ -157,7 +158,7 @@ async function resolveTarget(scope, sessionId, path, request, extensions, label)
   if (typeof hostPath !== 'string' || hostPath === '') {
     return { error: json({ ok: false, error: '无法定位文件的磁盘路径' }, 500) };
   }
-  if (!hasExtension(hostPath, extensions)) return { error: json({ ok: false, error: '只允许写回' + label }, 415) };
+  if (!hasExtension(hostPath, extensions)) return { error: json({ ok: false, error: '只支持' + label }, 415) };
 
   const info = await scope.fs.stat(target);
   if (!info) return { error: json({ ok: false, error: '文件不存在' }, 404) };
@@ -205,7 +206,7 @@ async function handleSaveText(scope, request) {
   }
   if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) return json({ ok: false, error: '文件超过编辑上限' }, 413);
 
-  const resolved = await resolveTarget(scope, sessionId, path, request, TEXT_EXTENSIONS, ' Markdown 文件');
+  const resolved = await resolveTarget(scope, sessionId, path, request, TEXT_EXTENSIONS, '写回 Markdown 文件');
   if (resolved.error) return resolved.error;
   const { target, info, policy } = resolved;
 
@@ -278,7 +279,7 @@ async function handleSaveBytes(scope, request) {
   if (bytes.length === 0) return json({ ok: false, error: '请求体是空文件' }, 400);
   if (!isZip(bytes)) return json({ ok: false, error: '请求体不是 Word 文件' }, 415);
 
-  const resolved = await resolveTarget(scope, sessionId, path, request, BINARY_EXTENSIONS, ' Word 文件');
+  const resolved = await resolveTarget(scope, sessionId, path, request, BINARY_EXTENSIONS, '写回 Word 文件');
   if (resolved.error) return resolved.error;
   const { target, hostPath, info } = resolved;
 
@@ -316,6 +317,45 @@ async function handleSaveBytes(scope, request) {
 }
 
 /**
+ * Read the current on-disk bytes of one workspace file.
+ *
+ * Read-only GET for the editors' self-recovery: when the host pushed bytes the
+ * editor cannot parse (a file rewritten badly by an external program while the
+ * panel was open), the editor re-fetches the disk state once before giving up,
+ * so a follow-up good write shows up without the user closing and reopening.
+ * @param scope - context carrying the filesystem, sandbox policy, and sessions.
+ * @param request - the authenticated GET from this plugin's own browser half.
+ * @returns JSON `{ ok, bytes?, digest?, version? }` or a refusal.
+ */
+async function handleReadBytes(scope, request) {
+  if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } });
+  let parameters;
+  try {
+    parameters = new URL(request.url).searchParams;
+  } catch {
+    return json({ ok: false, error: '无法解析请求地址' }, 400);
+  }
+  const sessionId = parameters.get('sessionId') ?? '';
+  const path = parameters.get('path') ?? '';
+  if (path === '') return json({ ok: false, error: '缺少文件路径' }, 400);
+  // Resolve with the union of editable suffixes; a read is not a write, but the
+  // route still refuses paths outside the session workspace or unknown types.
+  const resolved = await resolveTarget(scope, sessionId, path, request, [...TEXT_EXTENSIONS, ...BINARY_EXTENSIONS], '读取可编辑的文件');
+  if (resolved.error) return resolved.error;
+  const { target, info } = resolved;
+  let bytes;
+  try {
+    bytes = await scope.fs.readBytes(target, request.signal, MAX_BINARY_BYTES);
+  } catch (error) {
+    if (error?.code === 'FS_NOT_FOUND') return json({ ok: false, error: '文件不存在' }, 404);
+    return json({ ok: false, error: '文件超过读取上限，或无法读取' }, 413);
+  }
+  // Plain array, not a Buffer: JSON.stringify turns a Buffer into a
+  // {type:'Buffer',data:[…]} object the client cannot read back as bytes.
+  return json({ ok: true, bytes: Array.from(bytes), digest: digestOf(bytes), version: info?.version }, 200);
+}
+
+/**
  * Register this plugin's save routes for its lifetime.
  * @param ctx - the host context.
  */
@@ -347,5 +387,10 @@ export function apply(ctx) {
       requestBody: 'streaming',
       fetch: request => handleSaveBytes(scope, request),
     }), 'dsh-document-view: docx save route');
+    scope.effect(() => scope.connection.fetch.register({
+      path: READ_BYTES_ROUTE,
+      methods: ['GET'],
+      fetch: request => handleReadBytes(scope, request),
+    }), 'dsh-document-view: file read route');
   });
 }

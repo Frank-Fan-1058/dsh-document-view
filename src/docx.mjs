@@ -19,6 +19,7 @@ export const DOCX_EDITOR_ID = 'dsh-document-view/docx-editor';
  * exactly like the Markdown route and the Host's own upload route.
  */
 export const DOCX_SAVE_ROUTE = 'api/dsh-document-view/saveBytes';
+export const DOCX_READ_ROUTE = 'api/dsh-document-view/readBytes';
 
 /** Suffixes this implementation writes back. */
 export const DOCX_EXTENSIONS = ['docx'];
@@ -125,17 +126,38 @@ export function isZipPackage(bytes) {
 /**
  * Locate the end-of-central-directory record.
  *
- * The record sits at the end but may be followed by up to 64 KiB of archive
- * comment, so the search walks backwards over that window only.
+ * The record sits at the end but may be followed by an archive comment; the
+ * spec caps that at 64 KiB, and the walk stops there in the common case. If
+ * the tail carries more than that (a tool appended data after the comment),
+ * the search keeps going to the head of the file before giving up — the last
+ * EOCD signature wins, which is how standard ZIP readers behave, so such a
+ * file still opens instead of dying on "no directory end".
  * @param bytes - the whole package.
  * @returns the record offset.
  */
 function findEndOfCentralDirectory(bytes) {
-  const floor = Math.max(0, bytes.length - 22 - 0xffff);
-  for (let offset = bytes.length - 22; offset >= floor; offset -= 1) {
+  for (let offset = bytes.length - 22; offset >= 0; offset -= 1) {
     if (readUint32(bytes, offset) === EOCD_SIGNATURE) return offset;
   }
-  throw new DocxError('这个文件不是有效的 ZIP 包（找不到目录结尾）', 'ZIP_NO_EOCD');
+  // Nothing anywhere. Say what shape the damage took so the user can act:
+  // a package that still starts with "PK" but lost its tail was cut short by
+  // a failed or in-flight write; anything else was clobbered wholesale.
+  const looksTruncated = bytes.length >= 4 && readUint32(bytes, 0) === LOCAL_SIGNATURE;
+  const size = bytes.length >= 1024
+    ? Math.round(bytes.length / 1024) + ' KB'
+    : bytes.length + ' 字节';
+  if (looksTruncated) {
+    throw new DocxError(
+      '这个文件像被截断了（大小 ' + size + '，找不到 ZIP 目录结尾）。'
+      + '它可能正被另一个程序写入，或写入时中途失败；'
+      + '编辑器会自动重读一次，仍失败请确认文件完好后再试',
+      'ZIP_NO_EOCD');
+  }
+  throw new DocxError(
+    '这个文件不是有效的 ZIP 包（大小 ' + size + '，找不到 ZIP 目录结尾）。'
+    + '它可能被外部程序改坏或不是 Word 文件；'
+    + '编辑器会自动重读一次，仍失败请确认文件完好后再试',
+    'ZIP_NO_EOCD');
 }
 
 /**
@@ -342,18 +364,24 @@ export async function writeZipPackage(pkg, replacements) {
 
 /** Run children that carry structure we must not rewrite as plain text. */
 const RUN_BARRIERS = new Map([
-  ['w:br', '这一段落里有换行符，为避免破坏换行，暂不支持编辑'],
-  ['w:tab', '这一段落里有制表符，为避免打乱对齐，暂不支持编辑'],
   ['w:drawing', '这一段落里有图片或浮动对象，暂不支持编辑'],
   ['w:pict', '这一段落里有图片，暂不支持编辑'],
   ['w:object', '这一段落里有嵌入对象，暂不支持编辑'],
   ['w:fldChar', '这一段落里有域代码，暂不支持编辑'],
   ['w:instrText', '这一段落里有域代码，暂不支持编辑'],
+  ['m:oMath', '这一段落里有公式，暂不支持编辑'],
+  ['m:oMathPara', '这一段落里有公式，暂不支持编辑'],
+]);
+
+/** Run children a rewrite must keep: they sit between runs, so untouched
+ * segments preserve them — unless one shares its run with text, where the
+ * segment's bytes cover the marker and a rewrite would drop it. */
+const RUN_MARKERS = new Map([
+  ['w:br', '这一段落里有换行符，为避免破坏换行，暂不支持编辑'],
+  ['w:tab', '这一段落里有制表符，为避免打乱对齐，暂不支持编辑'],
   ['w:footnoteReference', '这一段落里有脚注引用，暂不支持编辑'],
   ['w:endnoteReference', '这一段落里有尾注引用，暂不支持编辑'],
   ['w:commentReference', '这一段落里有批注引用，暂不支持编辑'],
-  ['m:oMath', '这一段落里有公式，暂不支持编辑'],
-  ['m:oMathPara', '这一段落里有公式，暂不支持编辑'],
 ]);
 
 /** Paragraph children that change what "the text" means. */
@@ -361,9 +389,6 @@ const PARAGRAPH_BARRIERS = new Map([
   ['w:sdt', '这一段落是内容控件，暂不支持编辑'],
   ['w:fldSimple', '这一段落里有域代码，暂不支持编辑'],
   ['w:altChunk', '这一段落里有外部引入内容，暂不支持编辑'],
-  // A hyperlink keeps its text in its own `w:r`; merging paragraph text would
-  // empty that run and the visible link text would vanish.
-  ['w:hyperlink', '这一段落里有超链接，暂不支持编辑'],
 ]);
 
 // --- Formatting (read-only, for the editor's page view) ------------------
@@ -1121,6 +1146,16 @@ export function scanParagraphs(xml) {
           runs: 0,
           runDepth: 0,
           barrier: undefined,
+          /** Marker tags seen in marker-only runs; a rewrite keeps their bytes. */
+          markers: [],
+          /** A `w:t` lives inside a `w:hyperlink`: a text-mode edit would
+           * empty it, so such paragraphs must edit through their segments. */
+          linkedText: false,
+          /** Nesting depth of `w:hyperlink` wrappers, to spot linked text. */
+          linkDepth: 0,
+          /** A `w:t` lives inside a `w:hyperlink`: a text-mode edit would
+           * empty it, so such paragraphs must edit through their segments. */
+          linkedText: false,
           /** Text runs in order, with the formatting each one carries. */
           segments: [],
           /** The run being read, so its `w:rPr` and span can be captured. */
@@ -1133,7 +1168,7 @@ export function scanParagraphs(xml) {
             // Remember where the run starts: a rewrite replaces these exact
             // bytes, so nothing between runs (bookmarks, proofing marks) moves.
             if (frame.runDepth === 0) {
-              frame.run = { start: index, end: -1, rpr: undefined, rprStart: -1, texts: [] };
+              frame.run = { start: index, end: -1, rpr: undefined, rprStart: -1, texts: [], markers: [] };
             }
             frame.runDepth += 1;
           }
@@ -1153,8 +1188,23 @@ export function scanParagraphs(xml) {
           };
           frame.texts.push(node);
           if (frame.run !== undefined) frame.run.texts.push(node);
-        } else if (frame.runDepth > 0 && RUN_BARRIERS.has(name) && frame.barrier === undefined) {
-          frame.barrier = RUN_BARRIERS.get(name);
+          if (frame.linkDepth > 0) frame.linkedText = true;
+        } else if (name === 'w:hyperlink' && !selfClosing) {
+          frame.linkDepth += 1;
+        } else if ((RUN_BARRIERS.has(name) || RUN_MARKERS.has(name)) && frame !== undefined && frame.barrier === undefined) {
+          // A hard barrier locks the paragraph outright. A marker stays safe
+          // while it keeps its own run: the rewrite touches only `w:t` runs,
+          // so the marker's bytes survive — but a run that mixes the marker
+          // with text has its span covered by the segment, and rewriting the
+          // segment would drop the marker. That verdict waits for the run to
+          // close: the marker may come before the run's `w:t`.
+          if (RUN_BARRIERS.has(name)) {
+            frame.barrier = RUN_BARRIERS.get(name);
+          } else if (frame.run !== undefined) {
+            frame.run.markers.push(name);
+          } else {
+            frame.markers.push(name);
+          }
         } else if (PARAGRAPH_BARRIERS.has(name) && frame.barrier === undefined) {
           frame.barrier = PARAGRAPH_BARRIERS.get(name);
         }
@@ -1164,6 +1214,10 @@ export function scanParagraphs(xml) {
     }
 
     if (name === 'w:txbxContent') textBoxDepth = Math.max(0, textBoxDepth - 1);
+    if (name === 'w:hyperlink' && frame !== undefined) {
+      // The opening branch already bumped linkDepth; closing unwinds it.
+      if (closing) frame.linkDepth = Math.max(0, frame.linkDepth - 1);
+    }
     if (name === 'w:tbl' && tables.length > 0) {
       tables.pop();
       index = end - 1;
@@ -1200,6 +1254,13 @@ export function scanParagraphs(xml) {
             end: run.end,
             format: describeRunProperties(xml.slice(run.start, run.end)),
           });
+          // The run mixed a marker (br/tab/…) with its text: the segment spans
+          // the marker's bytes, so rewriting the segment would drop them.
+          if (run.markers.length > 0 && frame.barrier === undefined) {
+            frame.barrier = RUN_MARKERS.get(run.markers[0]);
+          }
+        } else if (run.markers.length > 0) {
+          frame.markers.push(...run.markers);
         }
         frame.run = undefined;
       }
@@ -1224,6 +1285,10 @@ export function scanParagraphs(xml) {
       }
       const barrier = done.barrier !== undefined
         ? done.barrier
+        // A marker that kept its own run is safe to edit around; it only
+        // matters when the paragraph's text cannot be fully resolved, in
+        // which case the structural verdict below still applies.
+        : done.markers.length > 0 && !complete ? '这一段落的结构无法完整解析，暂不支持编辑'
         : complete ? undefined : '这一段落的结构无法完整解析，暂不支持编辑';
       paragraphs.push({
         index: paragraphs.length,
@@ -1236,6 +1301,9 @@ export function scanParagraphs(xml) {
         segments: done.segments,
         editable: barrier === undefined,
         reason: barrier,
+        /** True when a `w:hyperlink` holds text: text-mode edits would empty
+         * it, so they are redirected through the segment rewrite. */
+        linkedText: done.linkedText,
         /** True when the paragraph mixes runs, so a rewrite collapses their formatting. */
         mergedRuns: done.texts.length > 1,
         selfClosing: false,
@@ -1311,6 +1379,35 @@ function rewriteParagraphRuns(xml, paragraph, runs) {
   return piece;
 }
 
+/**
+ * Spread a plain text edit over a linked paragraph's segments: every character
+ * goes to the first segment, later segments become empty and their runs stay
+ * untouched (the link structure survives even though its text is now empty).
+ * @returns the runs payload, or undefined when the segments cannot hold the text.
+ */
+function segmentRunsForText(paragraph, text) {
+  const runs = [];
+  let remaining = text;
+  for (let index = 0; index < paragraph.segments.length; index += 1) {
+    const segment = paragraph.segments[index];
+    if (index === 0) {
+      runs.push({ text: remaining, source: 0 });
+      remaining = '';
+    } else if (remaining !== '') {
+      // Text longer than the first segment keeps flowing into later segments.
+      const take = remaining.slice(0, segment.text.length);
+      runs.push({ text: take, source: index });
+      remaining = remaining.slice(take.length);
+    }
+    // Segments past the text keep their original text: run without `text`
+    // means "unchanged", so `rewriteParagraphRuns` leaves their bytes alone.
+    if (index > 0 && runs[index] === undefined && segment.text !== '') {
+      runs.push({ text: segment.text, source: index });
+    }
+  }
+  return runs;
+}
+
 export function applyParagraphEdits(xml, edits) {
   const paragraphs = scanParagraphs(xml);
   const applied = [];
@@ -1335,6 +1432,17 @@ export function applyParagraphEdits(xml, edits) {
       continue;
     }
     if (paragraph.text === edit.text) continue;
+    // A paragraph whose link holds text cannot take a text-mode edit: the
+    // rewrite merges all `w:t`s into the first one and would empty the link's
+    // run. Route it through the segments instead, which touch only the runs
+    // whose text actually changed.
+    if (paragraph.linkedText && paragraph.segments.length > 0) {
+      const runs = segmentRunsForText(paragraph, edit.text);
+      if (runs !== undefined) {
+        pending.push({ paragraph, runs, text: edit.text });
+        continue;
+      }
+    }
     pending.push({ paragraph, text: edit.text, runs: undefined });
   }
   pending.sort((left, right) => right.paragraph.start - left.paragraph.start);
@@ -1490,4 +1598,29 @@ export async function saveDocxBytes({ sessionId, path, bytes, baseDigest }) {
     throw new Error(String(reason));
   }
   return { ok: true, conflict: false, digest: payload.digest, bytes: payload.bytes };
+}
+
+/**
+ * Read the current on-disk bytes of one file through the plugin's own Host
+ * route. Used for self-recovery: when the bytes the host pushed cannot be
+ * parsed (the file was rewritten badly while the panel was open), the editor
+ * re-fetches the disk state once before showing a dead end.
+ * @param args - `{ sessionId, path }` of the file to read.
+ * @returns the bytes, or undefined when the route refused.
+ */
+export async function readBytesFromHost({ sessionId, path }) {
+  const query = new URLSearchParams({ sessionId, path });
+  const response = await fetch(DOCX_READ_ROUTE + '?' + query.toString(), {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) return undefined;
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    return undefined;
+  }
+  if (!payload || payload.ok !== true || !Array.isArray(payload.bytes)) return undefined;
+  return new Uint8Array(payload.bytes);
 }

@@ -814,6 +814,7 @@ const DOCX_EDITOR_ID = 'dsh-document-view/docx-editor';
  * exactly like the Markdown route and the Host's own upload route.
  */
 const DOCX_SAVE_ROUTE = 'api/dsh-document-view/saveBytes';
+const DOCX_READ_ROUTE = 'api/dsh-document-view/readBytes';
 
 /** Suffixes this implementation writes back. */
 const DOCX_EXTENSIONS = ['docx'];
@@ -920,17 +921,38 @@ function isZipPackage(bytes) {
 /**
  * Locate the end-of-central-directory record.
  *
- * The record sits at the end but may be followed by up to 64 KiB of archive
- * comment, so the search walks backwards over that window only.
+ * The record sits at the end but may be followed by an archive comment; the
+ * spec caps that at 64 KiB, and the walk stops there in the common case. If
+ * the tail carries more than that (a tool appended data after the comment),
+ * the search keeps going to the head of the file before giving up — the last
+ * EOCD signature wins, which is how standard ZIP readers behave, so such a
+ * file still opens instead of dying on "no directory end".
  * @param bytes - the whole package.
  * @returns the record offset.
  */
 function findEndOfCentralDirectory(bytes) {
-  const floor = Math.max(0, bytes.length - 22 - 0xffff);
-  for (let offset = bytes.length - 22; offset >= floor; offset -= 1) {
+  for (let offset = bytes.length - 22; offset >= 0; offset -= 1) {
     if (readUint32(bytes, offset) === EOCD_SIGNATURE) return offset;
   }
-  throw new DocxError('这个文件不是有效的 ZIP 包（找不到目录结尾）', 'ZIP_NO_EOCD');
+  // Nothing anywhere. Say what shape the damage took so the user can act:
+  // a package that still starts with "PK" but lost its tail was cut short by
+  // a failed or in-flight write; anything else was clobbered wholesale.
+  const looksTruncated = bytes.length >= 4 && readUint32(bytes, 0) === LOCAL_SIGNATURE;
+  const size = bytes.length >= 1024
+    ? Math.round(bytes.length / 1024) + ' KB'
+    : bytes.length + ' 字节';
+  if (looksTruncated) {
+    throw new DocxError(
+      '这个文件像被截断了（大小 ' + size + '，找不到 ZIP 目录结尾）。'
+      + '它可能正被另一个程序写入，或写入时中途失败；'
+      + '编辑器会自动重读一次，仍失败请确认文件完好后再试',
+      'ZIP_NO_EOCD');
+  }
+  throw new DocxError(
+    '这个文件不是有效的 ZIP 包（大小 ' + size + '，找不到 ZIP 目录结尾）。'
+    + '它可能被外部程序改坏或不是 Word 文件；'
+    + '编辑器会自动重读一次，仍失败请确认文件完好后再试',
+    'ZIP_NO_EOCD');
 }
 
 /**
@@ -1137,18 +1159,24 @@ async function writeZipPackage(pkg, replacements) {
 
 /** Run children that carry structure we must not rewrite as plain text. */
 const RUN_BARRIERS = new Map([
-  ['w:br', '这一段落里有换行符，为避免破坏换行，暂不支持编辑'],
-  ['w:tab', '这一段落里有制表符，为避免打乱对齐，暂不支持编辑'],
   ['w:drawing', '这一段落里有图片或浮动对象，暂不支持编辑'],
   ['w:pict', '这一段落里有图片，暂不支持编辑'],
   ['w:object', '这一段落里有嵌入对象，暂不支持编辑'],
   ['w:fldChar', '这一段落里有域代码，暂不支持编辑'],
   ['w:instrText', '这一段落里有域代码，暂不支持编辑'],
+  ['m:oMath', '这一段落里有公式，暂不支持编辑'],
+  ['m:oMathPara', '这一段落里有公式，暂不支持编辑'],
+]);
+
+/** Run children a rewrite must keep: they sit between runs, so untouched
+ * segments preserve them — unless one shares its run with text, where the
+ * segment's bytes cover the marker and a rewrite would drop it. */
+const RUN_MARKERS = new Map([
+  ['w:br', '这一段落里有换行符，为避免破坏换行，暂不支持编辑'],
+  ['w:tab', '这一段落里有制表符，为避免打乱对齐，暂不支持编辑'],
   ['w:footnoteReference', '这一段落里有脚注引用，暂不支持编辑'],
   ['w:endnoteReference', '这一段落里有尾注引用，暂不支持编辑'],
   ['w:commentReference', '这一段落里有批注引用，暂不支持编辑'],
-  ['m:oMath', '这一段落里有公式，暂不支持编辑'],
-  ['m:oMathPara', '这一段落里有公式，暂不支持编辑'],
 ]);
 
 /** Paragraph children that change what "the text" means. */
@@ -1156,9 +1184,6 @@ const PARAGRAPH_BARRIERS = new Map([
   ['w:sdt', '这一段落是内容控件，暂不支持编辑'],
   ['w:fldSimple', '这一段落里有域代码，暂不支持编辑'],
   ['w:altChunk', '这一段落里有外部引入内容，暂不支持编辑'],
-  // A hyperlink keeps its text in its own `w:r`; merging paragraph text would
-  // empty that run and the visible link text would vanish.
-  ['w:hyperlink', '这一段落里有超链接，暂不支持编辑'],
 ]);
 
 // --- Formatting (read-only, for the editor's page view) ------------------
@@ -1916,6 +1941,16 @@ function scanParagraphs(xml) {
           runs: 0,
           runDepth: 0,
           barrier: undefined,
+          /** Marker tags seen in marker-only runs; a rewrite keeps their bytes. */
+          markers: [],
+          /** A `w:t` lives inside a `w:hyperlink`: a text-mode edit would
+           * empty it, so such paragraphs must edit through their segments. */
+          linkedText: false,
+          /** Nesting depth of `w:hyperlink` wrappers, to spot linked text. */
+          linkDepth: 0,
+          /** A `w:t` lives inside a `w:hyperlink`: a text-mode edit would
+           * empty it, so such paragraphs must edit through their segments. */
+          linkedText: false,
           /** Text runs in order, with the formatting each one carries. */
           segments: [],
           /** The run being read, so its `w:rPr` and span can be captured. */
@@ -1928,7 +1963,7 @@ function scanParagraphs(xml) {
             // Remember where the run starts: a rewrite replaces these exact
             // bytes, so nothing between runs (bookmarks, proofing marks) moves.
             if (frame.runDepth === 0) {
-              frame.run = { start: index, end: -1, rpr: undefined, rprStart: -1, texts: [] };
+              frame.run = { start: index, end: -1, rpr: undefined, rprStart: -1, texts: [], markers: [] };
             }
             frame.runDepth += 1;
           }
@@ -1948,8 +1983,23 @@ function scanParagraphs(xml) {
           };
           frame.texts.push(node);
           if (frame.run !== undefined) frame.run.texts.push(node);
-        } else if (frame.runDepth > 0 && RUN_BARRIERS.has(name) && frame.barrier === undefined) {
-          frame.barrier = RUN_BARRIERS.get(name);
+          if (frame.linkDepth > 0) frame.linkedText = true;
+        } else if (name === 'w:hyperlink' && !selfClosing) {
+          frame.linkDepth += 1;
+        } else if ((RUN_BARRIERS.has(name) || RUN_MARKERS.has(name)) && frame !== undefined && frame.barrier === undefined) {
+          // A hard barrier locks the paragraph outright. A marker stays safe
+          // while it keeps its own run: the rewrite touches only `w:t` runs,
+          // so the marker's bytes survive — but a run that mixes the marker
+          // with text has its span covered by the segment, and rewriting the
+          // segment would drop the marker. That verdict waits for the run to
+          // close: the marker may come before the run's `w:t`.
+          if (RUN_BARRIERS.has(name)) {
+            frame.barrier = RUN_BARRIERS.get(name);
+          } else if (frame.run !== undefined) {
+            frame.run.markers.push(name);
+          } else {
+            frame.markers.push(name);
+          }
         } else if (PARAGRAPH_BARRIERS.has(name) && frame.barrier === undefined) {
           frame.barrier = PARAGRAPH_BARRIERS.get(name);
         }
@@ -1959,6 +2009,10 @@ function scanParagraphs(xml) {
     }
 
     if (name === 'w:txbxContent') textBoxDepth = Math.max(0, textBoxDepth - 1);
+    if (name === 'w:hyperlink' && frame !== undefined) {
+      // The opening branch already bumped linkDepth; closing unwinds it.
+      if (closing) frame.linkDepth = Math.max(0, frame.linkDepth - 1);
+    }
     if (name === 'w:tbl' && tables.length > 0) {
       tables.pop();
       index = end - 1;
@@ -1995,6 +2049,13 @@ function scanParagraphs(xml) {
             end: run.end,
             format: describeRunProperties(xml.slice(run.start, run.end)),
           });
+          // The run mixed a marker (br/tab/…) with its text: the segment spans
+          // the marker's bytes, so rewriting the segment would drop them.
+          if (run.markers.length > 0 && frame.barrier === undefined) {
+            frame.barrier = RUN_MARKERS.get(run.markers[0]);
+          }
+        } else if (run.markers.length > 0) {
+          frame.markers.push(...run.markers);
         }
         frame.run = undefined;
       }
@@ -2019,6 +2080,10 @@ function scanParagraphs(xml) {
       }
       const barrier = done.barrier !== undefined
         ? done.barrier
+        // A marker that kept its own run is safe to edit around; it only
+        // matters when the paragraph's text cannot be fully resolved, in
+        // which case the structural verdict below still applies.
+        : done.markers.length > 0 && !complete ? '这一段落的结构无法完整解析，暂不支持编辑'
         : complete ? undefined : '这一段落的结构无法完整解析，暂不支持编辑';
       paragraphs.push({
         index: paragraphs.length,
@@ -2031,6 +2096,9 @@ function scanParagraphs(xml) {
         segments: done.segments,
         editable: barrier === undefined,
         reason: barrier,
+        /** True when a `w:hyperlink` holds text: text-mode edits would empty
+         * it, so they are redirected through the segment rewrite. */
+        linkedText: done.linkedText,
         /** True when the paragraph mixes runs, so a rewrite collapses their formatting. */
         mergedRuns: done.texts.length > 1,
         selfClosing: false,
@@ -2106,6 +2174,35 @@ function rewriteParagraphRuns(xml, paragraph, runs) {
   return piece;
 }
 
+/**
+ * Spread a plain text edit over a linked paragraph's segments: every character
+ * goes to the first segment, later segments become empty and their runs stay
+ * untouched (the link structure survives even though its text is now empty).
+ * @returns the runs payload, or undefined when the segments cannot hold the text.
+ */
+function segmentRunsForText(paragraph, text) {
+  const runs = [];
+  let remaining = text;
+  for (let index = 0; index < paragraph.segments.length; index += 1) {
+    const segment = paragraph.segments[index];
+    if (index === 0) {
+      runs.push({ text: remaining, source: 0 });
+      remaining = '';
+    } else if (remaining !== '') {
+      // Text longer than the first segment keeps flowing into later segments.
+      const take = remaining.slice(0, segment.text.length);
+      runs.push({ text: take, source: index });
+      remaining = remaining.slice(take.length);
+    }
+    // Segments past the text keep their original text: run without `text`
+    // means "unchanged", so `rewriteParagraphRuns` leaves their bytes alone.
+    if (index > 0 && runs[index] === undefined && segment.text !== '') {
+      runs.push({ text: segment.text, source: index });
+    }
+  }
+  return runs;
+}
+
 function applyParagraphEdits(xml, edits) {
   const paragraphs = scanParagraphs(xml);
   const applied = [];
@@ -2130,6 +2227,17 @@ function applyParagraphEdits(xml, edits) {
       continue;
     }
     if (paragraph.text === edit.text) continue;
+    // A paragraph whose link holds text cannot take a text-mode edit: the
+    // rewrite merges all `w:t`s into the first one and would empty the link's
+    // run. Route it through the segments instead, which touch only the runs
+    // whose text actually changed.
+    if (paragraph.linkedText && paragraph.segments.length > 0) {
+      const runs = segmentRunsForText(paragraph, edit.text);
+      if (runs !== undefined) {
+        pending.push({ paragraph, runs, text: edit.text });
+        continue;
+      }
+    }
     pending.push({ paragraph, text: edit.text, runs: undefined });
   }
   pending.sort((left, right) => right.paragraph.start - left.paragraph.start);
@@ -2287,6 +2395,31 @@ async function saveDocxBytes({ sessionId, path, bytes, baseDigest }) {
   return { ok: true, conflict: false, digest: payload.digest, bytes: payload.bytes };
 }
 
+/**
+ * Read the current on-disk bytes of one file through the plugin's own Host
+ * route. Used for self-recovery: when the bytes the host pushed cannot be
+ * parsed (the file was rewritten badly while the panel was open), the editor
+ * re-fetches the disk state once before showing a dead end.
+ * @param args - `{ sessionId, path }` of the file to read.
+ * @returns the bytes, or undefined when the route refused.
+ */
+async function readBytesFromHost({ sessionId, path }) {
+  const query = new URLSearchParams({ sessionId, path });
+  const response = await fetch(DOCX_READ_ROUTE + '?' + query.toString(), {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  if (!response.ok) return undefined;
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    return undefined;
+  }
+  if (!payload || payload.ok !== true || !Array.isArray(payload.bytes)) return undefined;
+  return new Uint8Array(payload.bytes);
+}
+
 // Word editing, client half: claim `.docx` in the document preview registry with
 // a body that edits paragraph text — and now character formatting — on a
 // page-shaped canvas.
@@ -2408,7 +2541,7 @@ function ensureWordEditorStyles() {
     '.dvw-banner { flex:none; padding:6px 10px; font-size:12px; background:#fff6e5; color:#8a5a00;',
     ' border-bottom:1px solid #f0d9a8; }',
     '.dvw-banner.is-error { background:#fdecec; color:#9b1c1c; border-bottom-color:#f3c2c2; }',
-    '.dvw-scroll { flex:1; min-height:0; overflow:auto; padding:14px 16px 24px; background:#e9ecf1; }',
+    '.dvw-scroll { flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable; padding:14px 16px 24px; background:#e9ecf1; }',
     '.dvw-fit { margin:0 auto; flex:none; }',
     '.dvw-sheet { display:flex; flex-direction:column; align-items:flex-start; gap:14px;',
     ' width:max-content; transform-origin:top left; }',
@@ -2586,6 +2719,56 @@ function patchSegments(segments, start, end, patch) {
     }
   });
   return mergeSegments(output);
+}
+
+/**
+ * Delete a character range (or one character to the left/right of the caret)
+ * from a paragraph's segments.
+ *
+ * Used by Backspace/Delete: instead of letting the browser rewrite the editable
+ * DOM and then guessing where the caret went (it reports offset 0 against the
+ * paragraph element the moment a span goes empty, which used to teleport the
+ * caret to the start of the paragraph), the deletion happens in the model and
+ * the caret is placed by exact offset afterwards.
+ * @param segments - the paragraph's segments.
+ * @param start - caret/selection start, as a character offset.
+ * @param end - caret/selection end, as a character offset.
+ * @param direction - 'backspace' deletes towards the left, 'delete' towards the right.
+ * @returns `{ segments, caret }` — the new segments and the caret offset after the edit.
+ */
+function deleteText(segments, start, end, direction) {
+  const from = Math.max(0, Math.min(start, end));
+  const to = Math.max(start, end);
+  const whole = segments.reduce((length, segment) => length + segment.text.length, 0);
+  let rangeStart = from;
+  let rangeEnd = to;
+  if (from === to) {
+    if (direction === 'delete') {
+      rangeStart = Math.min(from, whole);
+      rangeEnd = Math.min(from + 1, whole);
+    } else {
+      rangeStart = Math.max(0, from - 1);
+      rangeEnd = Math.min(from, whole);
+    }
+  }
+  const output = [];
+  let cursor = 0;
+  for (const segment of segments) {
+    const segmentStart = cursor;
+    const segmentEnd = cursor + segment.text.length;
+    cursor = segmentEnd;
+    if (rangeEnd <= segmentStart || rangeStart >= segmentEnd) {
+      output.push(cloneSegment(segment));
+      continue;
+    }
+    const localStart = Math.max(0, rangeStart - segmentStart);
+    const localEnd = Math.min(segment.text.length, rangeEnd - segmentStart);
+    const head = segment.text.slice(0, localStart);
+    const tail = segment.text.slice(localEnd);
+    if (head !== '') output.push({ ...cloneSegment(segment), text: head });
+    if (tail !== '') output.push({ ...cloneSegment(segment), text: tail });
+  }
+  return { segments: mergeSegments(output), caret: rangeStart };
 }
 
 /**
@@ -2815,6 +2998,10 @@ function createWordEditorBody(React, options) {
     const { content, resourceAddress } = props;
     const target = parseFileTarget(resourceAddress);
     const path = target ? target.path : '';
+    // In the bundled client the host-route reader is defined earlier in the
+    // same factory scope; in isolation (tests) it is absent and the recovery
+    // attempt is skipped.
+    const hostReader = typeof readBytesFromHost === 'function' ? readBytesFromHost : undefined;
     const bytes = content && content.kind === 'bytes' ? content.data : undefined;
     const oversized = bytes !== undefined && bytes.length > DOCX_MAX_BYTES;
 
@@ -2855,6 +3042,7 @@ function createWordEditorBody(React, options) {
     const sheet = useRef(null);
     const editedBadge = useRef(null);
     const caretRef = useRef(undefined);
+    const lastCaret = useRef(undefined);
     const pendingCaret = useRef(undefined);
     const composing = useRef(false);
     const bookRef = useRef(null);
@@ -2908,7 +3096,11 @@ function createWordEditorBody(React, options) {
       }
       if (dirtyRef.current) return undefined;
       let cancelled = false;
-      readDocx(bytes)
+      // One self-recovery attempt: when the pushed bytes cannot be parsed (the
+      // file was rewritten badly while the panel was open), fetch the disk
+      // state through the plugin's own read route once — a follow-up good
+      // write then arrives without the user closing and reopening the panel.
+      const attempt = (input, retried) => readDocx(input)
         .then(document => {
           if (cancelled) return;
           drafts.current = new Map();
@@ -2916,7 +3108,7 @@ function createWordEditorBody(React, options) {
           dirtyRef.current = false;
           setDirty(false);
           setMessage('');
-          base.current = { bytes };
+          base.current = { bytes: input };
           setState(current => ({
             status: 'ready',
             paragraphs: document.paragraphs,
@@ -2931,6 +3123,32 @@ function createWordEditorBody(React, options) {
         })
         .catch(error => {
           if (cancelled) return;
+          if (!retried && target !== undefined && hostReader !== undefined) {
+            hostReader({ sessionId: target.sessionId, path: target.path })
+              .then(fresh => {
+                if (cancelled) return;
+                if (fresh !== undefined && fresh.length !== input.length) {
+                  attempt(fresh, true);
+                  return;
+                }
+                setState(current => ({
+                  ...current,
+                  status: 'error',
+                  paragraphs: [],
+                  reason: error && error.message ? error.message : String(error),
+                }));
+              })
+              .catch(() => {
+                if (cancelled) return;
+                setState(current => ({
+                  ...current,
+                  status: 'error',
+                  paragraphs: [],
+                  reason: error && error.message ? error.message : String(error),
+                }));
+              });
+            return;
+          }
           setState(current => ({
             ...current,
             status: 'error',
@@ -2938,8 +3156,9 @@ function createWordEditorBody(React, options) {
             reason: error && error.message ? error.message : String(error),
           }));
         });
+      attempt(bytes, false);
       return () => { cancelled = true; };
-    }, [bytes, oversized]);
+    }, [bytes, oversized, target]);
 
     const paragraphs = state.paragraphs;
     const page = state.page ?? {
@@ -2982,7 +3201,12 @@ function createWordEditorBody(React, options) {
         // visible; a sheet that exactly fills the panel reads as a white band.
         const available = node.clientWidth - 32 - 24;
         if (available <= 0 || sheetSize.width <= 0) return;
-        setZoom(Math.min(1, Math.max(0.3, Math.round(available / sheetSize.width * 1000) / 1000)));
+        const next = Math.min(1, Math.max(0.3, Math.round(available / sheetSize.width * 1000) / 1000));
+        // Hysteresis: a few px of layout drift (font metrics settling, panel
+        // animation, scrollbar edges) must not flip the zoom back and forth —
+        // that feedback loop made the page flicker at high frequency and text
+        // impossible to select. 1% is far below what an eye can notice.
+        setZoom(current => (Math.abs(current - next) < 0.01 ? current : next));
       };
       update();
       if (typeof ResizeObserver === 'function') {
@@ -3155,7 +3379,19 @@ function createWordEditorBody(React, options) {
         const draft = draftOf(paragraph, index);
         const info = { index, start, end, run: runOf(paragraph, segmentAt(draft.segments, start, end)) };
         caretRef.current = info;
-        setCaret(info);
+        // Re-render only when something the toolbar reads actually changed —
+        // every selectionchange used to rebuild the whole document tree, which
+        // made clicking around visibly stutter on long documents.
+        const previous = lastCaret.current;
+        if (previous === undefined || previous.index !== info.index || previous.start !== info.start
+          || previous.end !== info.end || previous.run?.bold !== info.run?.bold || previous.run?.italic !== info.run?.italic
+          || previous.run?.underline !== info.run?.underline || previous.run?.strike !== info.run?.strike
+          || previous.run?.color !== info.run?.color || previous.run?.size !== info.run?.size) {
+          lastCaret.current = info;
+          setCaret(info);
+        } else {
+          lastCaret.current = info;
+        }
       };
       document.addEventListener('selectionchange', onSelectionChange);
       return () => document.removeEventListener('selectionchange', onSelectionChange);
@@ -3276,7 +3512,7 @@ function createWordEditorBody(React, options) {
       }
     }, [paragraphs, state.blocked, state.status, target]);
 
-    const onKeyDown = useCallback((event, index) => {
+    const onKeyDown = useCallback((event, index, paragraph) => {
       if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
         event.preventDefault();
         void save();
@@ -3305,7 +3541,28 @@ function createWordEditorBody(React, options) {
         event.preventDefault();
         setMessage('这一段里不支持换行；另起一段请在原来的编辑器里做');
       }
-    }, [save, toggle]);
+      if (event.key === 'Backspace' || event.key === 'Delete') {
+        // Deleting through the model instead of letting the browser rewrite the
+        // editable DOM: the moment a span goes empty the browser reports the
+        // caret as offset 0 against the paragraph element, which used to send
+        // the caret to the start of the paragraph after every deletion.
+        event.preventDefault();
+        const draft = draftOf(paragraph, index);
+        const whole = draft.segments.reduce((length, segment) => length + segment.text.length, 0);
+        const info = caretRef.current;
+        const start = info === undefined || info.index !== index ? whole : info.start;
+        const end = info === undefined || info.index !== index ? whole : info.end;
+        const before = draft.segments.map(segment => segment.text).join('');
+        const outcome = deleteText(draft.segments, start, end, event.key === 'Delete' ? 'delete' : 'backspace');
+        const after = outcome.segments.map(segment => segment.text).join('');
+        if (after === before) return; // nothing to delete (empty paragraph / caret at the edge)
+        draft.segments = outcome.segments;
+        draft.version += 1;
+        pendingCaret.current = { index, start: outcome.caret, end: outcome.caret, collapsed: true };
+        markEdited(paragraph, index, outcome.segments);
+        setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
+      }
+    }, [draftOf, markEdited, save, toggle]);
 
     const onPaste = useCallback((paragraph, index) => event => {
       const clipboard = event.clipboardData;
@@ -3384,10 +3641,11 @@ function createWordEditorBody(React, options) {
           if (live === null || live.startContainer.isConnected === false) { setSelection(undefined); return; }
           const box = live.getBoundingClientRect();
           if (box.width === 0 && box.height === 0) { setSelection(undefined); return; }
-          setSelection(current => (current === undefined ? current : {
-            ...current,
-            rect: { top: box.top, bottom: box.bottom, left: box.left, right: box.right },
-          }));
+          setSelection(current => (current === undefined ? current
+            : (current.rect.top === box.top && current.rect.bottom === box.bottom
+              && current.rect.left === box.left && current.rect.right === box.right
+              ? current
+              : { ...current, rect: { top: box.top, bottom: box.bottom, left: box.left, right: box.right } })));
         });
       };
       view.addEventListener('scroll', track, true);
@@ -3599,7 +3857,7 @@ function createWordEditorBody(React, options) {
         spellCheck: false,
         'data-dvw-index': index,
         onInput: onInput(paragraph, index),
-        onKeyDown: event => onKeyDown(event, index),
+        onKeyDown: event => onKeyDown(event, index, paragraph),
         onPaste: onPaste(paragraph, index),
         onCompositionStart: () => { composing.current = true; },
         onCompositionEnd: onCompositionEnd(paragraph, index),
@@ -3768,7 +4026,10 @@ function createWordEditorBody(React, options) {
           className: 'dvw-fit',
           style: {
             width: Math.max(1, Math.round(sheetSize.width * zoom)),
-            height: Math.max(1, Math.round(sheetSize.height * zoom)),
+            // Ceil the height so the spacer never comes up short of the scaled
+            // content — a half-pixel shortfall used to summon a vertical
+            // scrollbar (and with it a full re-layout) out of nowhere.
+            height: Math.max(1, Math.ceil(sheetSize.height * zoom)),
           },
         },
           h('div', { className: 'dvw-sheet', ref: sheet, style: { transform: 'scale(' + zoom + ')' } },

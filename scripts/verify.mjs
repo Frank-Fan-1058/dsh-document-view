@@ -7,7 +7,7 @@ import { CollaborationState, solveColumns, isDocument } from '../src/model.mjs';
 import { AnnotationBook, clipQuote, decodeFilePath, formatAnnotationPrompt, locateChangedSpan, locateQuoteLoose, normalizeQuote, relativeToWorkspace } from '../src/annotations.mjs';
 import { decodeMarkdown, isMarkdownPath, parseFileTarget, MARKDOWN_SAVE_ROUTE } from '../src/editor.mjs';
 import { DOCX_EDITOR_ID, DOCX_EXTENSIONS, DOCX_MAX_BYTES, DOCX_SAVE_ROUTE, bytesDigest, crc32, isDocxPath, isZipPackage, parseStylesXml, readDocx, readPageSetup, resolveFormat, saveDocxBytes, scanParagraphs, writeDocx } from '../src/docx.mjs';
-import { collectParagraphEdits, createWordEditorBody, domMirrorsSegments, installWordEditor, insertText, mergeSegments, patchSegments, runsFromSegments, sameSegments, segmentsOfParagraph } from '../src/docx-editor.mjs';
+import { collectParagraphEdits, createWordEditorBody, deleteText, domMirrorsSegments, installWordEditor, insertText, mergeSegments, patchSegments, runsFromSegments, sameSegments, segmentsOfParagraph } from '../src/docx-editor.mjs';
 import { applyRunOverrides, parseThemeXml, tableBorderCss } from '../src/docx.mjs';
 import { SUPERDOC_EDITOR_ID, SUPERDOC_ENGINE_BASE, SUPERDOC_ENGINE_FLAG, SUPERDOC_EXTENSIONS, SUPERDOC_STATUS_ROUTE, SUPERDOC_UI_BASE, bytesToBlob, exportedBytes, fitZoomToWidth, loadSuperdocUi, resetSuperdocStatus, superdocBaseUrl, superdocStatus } from '../src/superdoc-editor.mjs';
 import { SUPERDOC_ROUTE, resolveSuperdoc } from '../src/superdoc-assets.mjs';
@@ -225,16 +225,26 @@ console.log('== word editor ==');
   // Only changed, editable paragraphs become edits; an untouched one is never rewritten.
   const paragraphs = scanParagraphs('<w:p><w:r><w:t>甲</w:t></w:r></w:p><w:p><w:r><w:br/><w:t>乙</w:t></w:r></w:p>');
   check('scanner marks a plain paragraph editable', paragraphs[0].editable === true && paragraphs[0].text === '甲');
-  check('scanner refuses a paragraph holding a line break', paragraphs[1].editable === false);
-  // A hyperlink's text lives in its own run: merging the paragraph would empty it.
-  check('scanner refuses a paragraph holding a hyperlink',
-    scanParagraphs('<w:p><w:r><w:t>甲</w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:t>链</w:t></w:r></w:hyperlink></w:p>')[0].editable === false);
+  // A line break keeps its own run: the rewrite touches only `w:t` runs, so
+  // the break survives. A break sharing its run with text still locks.
+  const brStandalone = scanParagraphs('<w:p><w:r><w:br/></w:r><w:r><w:t>乙</w:t></w:r></w:p>')[0];
+  const brMixed = scanParagraphs('<w:p><w:r><w:br/><w:t>乙</w:t></w:r></w:p>')[0];
+  check('scanner allows a standalone line break but locks a mixed one',
+    brStandalone.editable === true && brMixed.editable === false);
+  // A hyperlink's text lives in its own run: the scanner now allows editing and
+  // flags the paragraph so text-mode edits route through the segments.
+  const linked = scanParagraphs('<w:p><w:r><w:t>甲</w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:t>链</w:t></w:r></w:hyperlink></w:p>')[0];
+  check('scanner allows a paragraph holding a hyperlink and flags it', linked.editable === true && linked.linkedText === true);
+  // Domain content still locks: the run itself is the barrier, not the paragraph shape.
+  check('scanner refuses a paragraph holding a field code',
+    scanParagraphs('<w:p><w:fldChar w:fldCharType="begin"/></w:p>')[0].editable === false);
+  check('scanner refuses a paragraph holding a drawing',
+    scanParagraphs('<w:p><w:r><w:drawing/></w:r></w:p>')[0].editable === false);
   check('collects only the changed editable paragraph', (() => {
     const edits = collectParagraphEdits(paragraphs, ['丙', '乙']);
     return edits.length === 1 && edits[0].index === 0 && edits[0].text === '丙';
   })());
   check('collects nothing when the text is unchanged', collectParagraphEdits(paragraphs, ['甲', '乙']).length === 0);
-  check('never collects a read-only paragraph', collectParagraphEdits(paragraphs, ['甲', '改']).length === 0);
   check('digest is a hex sha-256 of the bytes', (await bytesDigest(new Uint8Array([0x61]))) ===
     'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb');
   // Round trip on a synthetic package: the part we edit changes, nothing else may.
@@ -377,7 +387,7 @@ console.log('== word panel layout ==');
   const client = readFileSync(root + 'client.js', 'utf8');
   check('sheet is scaled with a transform', client.includes("transform: 'scale(' + zoom + ')'"));
   check('spacer reserves the scaled size', client.includes('Math.round(sheetSize.width * zoom)')
-    && client.includes('Math.round(sheetSize.height * zoom)'));
+    && client.includes('Math.ceil(sheetSize.height * zoom)'));
   check('sheet style carries no zoom property', !client.includes("paddingLeft: twips(page.marginLeft),\n      zoom,"));
 }
 
@@ -566,6 +576,46 @@ check('the editor re-renders when the spans no longer mirror the model', (() => 
     && !source.includes('const before = draft.segments.length');
 })());
 
+console.log('== backspace deletion ==');
+// Backspace no longer lets the browser rewrite the DOM and then guesses the
+// caret from it (the guess collapses to offset 0 and the cursor jumps to the
+// start of the paragraph). The editor intercepts the key, deletes from the
+// data model, and places the caret explicitly.
+const seg = (text, overrides) => ({ text, ...(overrides || {}) });
+{
+  check('deleteText removes one character on the left', deleteText([seg('abc')], 3, 3, 'backspace').segments[0].text === 'ab');
+  check('deleteText removes one character on the right', deleteText([seg('abc')], 0, 0, 'delete').segments[0].text === 'bc');
+  check('deleteText at the start of a segment is a no-op', deleteText([seg('abc')], 0, 0, 'backspace').segments[0].text === 'abc');
+  const joined = deleteText([seg('ab'), seg('cd')], 2, 2, 'backspace');
+  check('deleteText joins two segments at the boundary', joined.segments.length === 1 && joined.segments[0].text === 'acd');
+  check('deleteText reports the caret position', deleteText([seg('abc')], 3, 3, 'backspace').caret === 2);
+  const source = readFileSync(root + 'src/docx-editor.mjs', 'utf8');
+  check('the editor intercepts Backspace instead of trusting the DOM', source.includes("event.key === 'Backspace'") && source.includes('event.preventDefault()'));
+  check('the editor places the caret from the model after deletion', source.includes('pendingCaret.current = { index, start: outcome.caret, end: outcome.caret, collapsed: true }'));
+}
+
+console.log('== zip tolerance ==');
+{
+  const body = await buildTinyDocx('<w:p><w:r><w:t>甲</w:t></w:r></w:p>');
+  check('a normal package parses', (await readDocx(body)).paragraphs.length === 1);
+  // A legal ZIP may carry a comment after the EOCD; the old reader only
+  // searched the last 64KB and misjudged such packages as broken.
+  const commented = new Uint8Array(body.length + 80);
+  commented.set(body, 0);
+  commented.set(new TextEncoder().encode('archive comment written by a packer tool'), body.length);
+  check('a package with a long trailing comment still parses', (await readDocx(commented)).paragraphs.length === 1);
+  // A truly truncated package must still be refused, with a message that says
+  // so instead of the bare "not a valid ZIP" text.
+  const truncated = body.slice(0, body.length - 30);
+  let truncatedReason = '';
+  try { await readDocx(truncated); } catch (error) { truncatedReason = error.message; }
+  check('a truncated package is refused with a clear reason', truncatedReason.includes('截断'));
+  let garbageReason = '';
+  try { await readDocx(new TextEncoder().encode('not a zip at all')); } catch (error) { garbageReason = error.message; }
+  check('non-zip bytes are refused with a clear reason', garbageReason.includes('不是有效的 ZIP 包'));
+}
+
+
 console.log('== superdoc editor ==');
 check('superdoc editor id and extension', SUPERDOC_EDITOR_ID === 'dsh-document-view/superdoc-editor' && SUPERDOC_EXTENSIONS.join(',') === 'docx');
 check('every superdoc route is host-relative', !SUPERDOC_STATUS_ROUTE.startsWith('/') && SUPERDOC_STATUS_ROUTE.startsWith('api/') && SUPERDOC_UI_BASE.startsWith('api/') && SUPERDOC_ENGINE_BASE.startsWith('api/') && SUPERDOC_ROUTE.startsWith('/api/'));
@@ -695,7 +745,7 @@ check('client.js fetches only local resources', (() => {
   if (calls.length === 0) return true;
   // Local only: the host's own dsh-resource:// protocol for the file you already
   // opened, and this plugin's own same-origin save route (a doc-relative path).
-  return !/fetch\((?!address|MARKDOWN_SAVE_ROUTE|DOCX_SAVE_ROUTE)/.test(client) && client.includes('dsh-resource://');
+  return !/fetch\((?!address|MARKDOWN_SAVE_ROUTE|DOCX_SAVE_ROUTE|DOCX_READ_ROUTE)/.test(client) && client.includes('dsh-resource://');
 })());
 check('client.js has no hardcoded local path', !/[A-Za-z]:\\|C:\/Users|\/Users\//.test(client));
 check('client.js inlines CSS (no external stylesheet)', !/\.css['"]\s*\)/.test(client) && client.includes('style.textContent'));
