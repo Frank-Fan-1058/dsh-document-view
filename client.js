@@ -3212,111 +3212,6 @@ function readSegments(node, previous) {
  * @param React - the `react` module handed to this bundle.
  * @returns the component registered under {@link DOCX_EDITOR_ID}.
  */
-/**
- * Diagnostics sink (2026-11-29).
- *
- * The document panel lives inside the app's own window, which nothing outside
- * can inspect: two reports ("the automatic fit is dead", "hover flickers and
- * blocks editing") could not be reproduced from the outside, so the editor
- * reports its own numbers instead. The host appends every report to a log line
- * — no user-visible surface, and every call is best-effort: a failed report
- * must never disturb the editor.
- */
-const diagState = { renders: 0, mounts: 0, reports: 0, nodes: 0 };
-// TEMPORARY readout (2026-11-29): the panel runs inside the harness's own window,
-// which no external driver can inspect, so every reading is mirrored into a
-// body-level node that the harness's accessibility snapshot can read. Both this
-// readout and the probes below are removed before the release.
-const diagLines = [];
-function diagShow(text) {
-  try {
-    diagLines.push(text);
-    while (diagLines.length > 8) diagLines.shift();
-    document.title = 'DIAG ' + text;
-    let mirror = document.getElementById('dvw-diag-readout');
-    if (mirror === null) {
-      mirror = document.createElement('div');
-      mirror.id = 'dvw-diag-readout';
-      mirror.style.cssText = 'position:fixed;left:4px;bottom:4px;z-index:2147483647;background:#111;color:#0f0;font:11px/1.4 monospace;padding:2px 6px;max-width:90vw;white-space:pre-wrap';
-      document.body.appendChild(mirror);
-    }
-    mirror.textContent = diagLines.join('\n');
-  } catch { /* a readout must never break the editor */ }
-}
-function diagReport(tag, details) {
-  // A feedback loop (the very bug under investigation) must not flood the readout.
-  if (diagState.reports > 400) return;
-  diagState.reports += 1;
-  try {
-    diagShow(diagState.reports + ' ' + tag + ' ' + JSON.stringify(details));
-  } catch { /* diagnostics never break the editor */ }
-}
-
-/**
- * TEMPORARY probe (diagnosis for the user's 2026-11-29 report): does this
- * browser scale `.dvw-fit` from an inline layout `zoom`? Builds the same three
- * boxes off-screen, sets `zoom:0.5` on the wrapper, and measures the result.
- */
-function probeLayoutZoom() {
-  try {
-    const host = document.createElement('div');
-    host.style.cssText = 'position:fixed;left:-5000px;top:0;width:600px;height:900px;pointer-events:none';
-    host.innerHTML = '<div class="dvw-scroll"><div class="dvw-fit" style="zoom:0.5"><div class="dvw-sheet"><div class="dvw-page" style="width:800px;height:1000px"></div></div></div></div>';
-    document.body.appendChild(host);
-    const scroll = host.firstElementChild;
-    const fit = scroll.firstElementChild;
-    const sheet = fit.firstElementChild;
-    const fitRect = fit.getBoundingClientRect();
-    const sheetRect = sheet.getBoundingClientRect();
-    const supports = typeof CSS !== 'undefined' && typeof CSS.supports === 'function';
-    diagReport('probe', {
-      ua: String(navigator.userAgent).slice(0, 120),
-      supportsZoom: supports ? CSS.supports('zoom', '0.5') : 'n/a',
-      supportsZoomOnInline: supports ? CSS.supports('zoom', '0.5') : 'n/a',
-      computedZoom: getComputedStyle(fit).zoom,
-      fitInline: fit.style.zoom,
-      pageWidth: getComputedStyle(fit.firstElementChild.firstElementChild).width,
-      fit: Math.round(fitRect.width) + 'x' + Math.round(fitRect.height),
-      sheet: Math.round(sheetRect.width) + 'x' + Math.round(sheetRect.height),
-      ratio: sheetRect.width === 0 ? 'n/a' : (fitRect.width / sheetRect.width).toFixed(3),
-    });
-    host.remove();
-  } catch (error) {
-    try { diagReport('probe-error', { message: String(error && error.message).slice(0, 160) }); } catch { /* ignore */ }
-  }
-}
-
-/** One flat reading of the zoom chain, straight off the live DOM. */
-function diagZoomReading(node, extra) {
-  const fit = node.querySelector('.dvw-fit');
-  const page = node.querySelector('.dvw-page');
-  const zoomOf = element => {
-    try { return element === null ? undefined : getComputedStyle(element).zoom; } catch { return 'error'; }
-  };
-  const box = element => {
-    if (element === null) return undefined;
-    const rect = element.getBoundingClientRect();
-    return {
-      offset: element.offsetWidth + 'x' + element.offsetHeight,
-      rect: Math.round(rect.width) + 'x' + Math.round(rect.height),
-      left: Math.round(rect.left),
-    };
-  };
-  return {
-    nodeId: node.__dvwDiagId,
-    fitInline: fit === null || fit === undefined ? undefined : (fit.style.zoom || '(unset)'),
-    fitZoom: zoomOf(fit),
-    pageZoom: zoomOf(page),
-    fit: box(fit),
-    page: box(page),
-    client: node.clientWidth + 'x' + node.clientHeight,
-    scroll: node.scrollWidth + 'x' + node.scrollHeight,
-    renders: diagState.renders,
-    mounts: diagState.mounts,
-    ...extra,
-  };
-}
-
 function createWordEditorBody(React, options) {
   const { useCallback, useEffect, useRef, useState } = React;
   const h = React.createElement;
@@ -3325,7 +3220,6 @@ function createWordEditorBody(React, options) {
   const sessionService = options && typeof options.sessionService === 'function' ? options.sessionService : undefined;
 
   return function WordEditorBody(props) {
-    diagState.renders += 1;
     const { content, resourceAddress } = props;
     const target = parseFileTarget(resourceAddress);
     const path = target ? target.path : '';
@@ -3386,54 +3280,6 @@ function createWordEditorBody(React, options) {
     const composing = useRef(false);
     const bookRef = useRef(null);
 
-    // Diagnostics: how many times the panel mounts, and what a hover or a click
-    // costs in re-renders. Healthy hover is 0 (the rule is pure CSS); a click
-    // costs a couple (caret + selection), never a page-wide storm.
-    useEffect(() => {
-      diagState.mounts += 1;
-      diagReport('mount', { mountInstance: diagState.mounts });
-      return () => { diagState.mounts -= 1; };
-    }, []);
-
-    useEffect(() => {
-      const node = scroll.current;
-      if (node === null) return undefined;
-      if (node.__dvwDiagId === undefined) node.__dvwDiagId = ++diagState.nodes;
-      let hoverTimer = 0;
-      let clicks = 0;
-      const report = (tag, startRenders, target) => {
-        const delta = diagState.renders - startRenders;
-        if (delta === 0) return;
-        // Only the first few of each kind: a storm would flood the host log.
-        if (tag === 'hover' && diagState.reports > 60) return;
-        if (tag === 'click' && clicks > 12) return;
-        if (tag === 'click') clicks += 1;
-        diagReport(tag, {
-          delta,
-          on: String(target?.className ?? target?.tagName ?? ''),
-          ...diagZoomReading(node, {}),
-        });
-      };
-      const onOver = event => {
-        if (hoverTimer !== 0) return;
-        const startRenders = diagState.renders;
-        const target = event.target;
-        hoverTimer = setTimeout(() => { hoverTimer = 0; report('hover', startRenders, target); }, 350);
-      };
-      const onDown = event => {
-        const startRenders = diagState.renders;
-        const target = event.target;
-        setTimeout(() => report('click', startRenders, target), 350);
-      };
-      node.addEventListener('mouseover', onOver);
-      node.addEventListener('mousedown', onDown);
-      return () => {
-        node.removeEventListener('mouseover', onOver);
-        node.removeEventListener('mousedown', onDown);
-        if (hoverTimer !== 0) clearTimeout(hoverTimer);
-      };
-    }, [state.loadId, fitWidth]);
-
     const wordBook = useCallback(() => {
       if (bookRef.current === null) {
         let storage;
@@ -3471,9 +3317,6 @@ function createWordEditorBody(React, options) {
 
     useEffect(() => {
       ensureWordEditorStyles();
-      // TEMPORARY: measure the layout-zoom mechanism against the stylesheet that
-      // was just installed, so the reading matches what this browser really does.
-      probeLayoutZoom();
     }, []);
 
     // Open the package whenever a new buffer arrives. A reload of the same file
@@ -3593,11 +3436,6 @@ function createWordEditorBody(React, options) {
         if (next === applied) return;
         applied = next;
         setZoom(next);
-        // Read the chain back once the browser has laid the new zoom out.
-        if (node.__dvwDiagId === undefined) node.__dvwDiagId = ++diagState.nodes;
-        setTimeout(() => {
-          try { diagReport('apply', { next, ...diagZoomReading(node, {}) }); } catch { /* never break layout */ }
-        }, 80);
       };
       if (!fitWidth) { apply(1); return undefined; }
       let frame = 0;
@@ -3635,15 +3473,6 @@ function createWordEditorBody(React, options) {
         }
       };
       update();
-      // Two delayed readings: catch anything that overwrites the property (or
-      // the element) after the first paint — that is the suspected reason the
-      // button can read "71%" while the page stays unscaled.
-      setTimeout(() => {
-        try { diagReport('t800', diagZoomReading(node, {})); } catch { /* ignore */ }
-      }, 800);
-      setTimeout(() => {
-        try { diagReport('t3000', diagZoomReading(node, {})); } catch { /* ignore */ }
-      }, 3000);
       if (typeof ResizeObserver === 'function') {
         const observer = new ResizeObserver(update);
         observer.observe(node);
