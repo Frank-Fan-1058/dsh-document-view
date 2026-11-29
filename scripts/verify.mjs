@@ -385,14 +385,22 @@ console.log('== word panel layout ==');
   check('desk paints a literal grey behind the paper', deskLine.includes('background:#e9ecf1') && !deskLine.includes('var(--'));
   check('pages sit in a measured, scaled sheet', source.includes("'.dvw-fit {") && source.includes("'.dvw-sheet {"));
   const client = readFileSync(root + 'client.js', 'utf8');
-  check('sheet is scaled with a transform', client.includes('transform:scale(var(--dvw-zoom, 1))'));
-  check('spacer reserves the scaled size', client.includes('--dvw-sheet-w')
-    && client.includes('--dvw-sheet-h')
-    // Height is quantised to the 2px grid (round up) so sub-pixel drift can
-    // never summon a scrollbar: ceil(h/2)*2, then scaled by the CSS calc().
-    && client.includes('Math.ceil(sheetSize.height / 2) * 2')
-    // The zoom itself must NOT be React state driving per-render layout.
+  // Layout `zoom`, not `transform:scale`: a transformed sheet becomes one giant
+  // composited raster, and re-scaling that raster on every hover or selection
+  // repaint is exactly what flashed while pointing at a paragraph.
+  check('sheet is scaled with layout zoom, not a transform',
+    client.includes('zoom:var(--dvw-zoom, 1)')
+    && !client.includes('transform:scale(var(--dvw-zoom')
     && !client.includes("transform: 'scale(' + zoom + ')'"));
+  check('fit wrapper keeps no second copy of the measurement',
+    client.includes("'.dvw-fit { margin:0 auto; flex:none; width:max-content;")
+    && !client.includes('--dvw-sheet-w')
+    && !client.includes('--dvw-sheet-h')
+    // Fit-to-width has to scale up on a wide panel as well: capping at 100%
+    // made the automatic fit look dead (user 2026-11-29).
+    && client.includes('Math.min(2, Math.max(0.3,'));
+  check('an editable paragraph animates nothing on hover',
+    !client.includes('transition:background .12s ease'));
   check('sheet style carries no zoom property', !client.includes("paddingLeft: twips(page.marginLeft),\n      zoom,"));
 }
 

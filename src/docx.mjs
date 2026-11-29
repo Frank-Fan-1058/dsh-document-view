@@ -1014,6 +1014,20 @@ export function applyRunOverrides(rprXml, overrides) {
       }
     }
   }
+  // A font choice is a run-level font name: Word stores the same name on four
+  // script slots, so all four are written (otherwise a Chinese paragraph keeps
+  // reading in the old eastAsia font while the Latin text switches).
+  if (overrides.font !== undefined) {
+    if (overrides.font === null) {
+      inner = setRprChild(inner, 'w:rFonts', undefined);
+    } else {
+      const name = String(overrides.font).replace(/["<>&']/g, '');
+      if (name !== '') {
+        const attr = ' w:ascii="' + name + '" w:hAnsi="' + name + '" w:eastAsia="' + name + '" w:cs="' + name + '"';
+        inner = setRprChild(inner, 'w:rFonts', '<w:rFonts' + attr + '/>');
+      }
+    }
+  }
   return inner === '' ? '' : '<w:rPr>' + inner + '</w:rPr>';
 }
 

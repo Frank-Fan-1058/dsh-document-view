@@ -1981,6 +1981,20 @@ function applyRunOverrides(rprXml, overrides) {
       }
     }
   }
+  // A font choice is a run-level font name: Word stores the same name on four
+  // script slots, so all four are written (otherwise a Chinese paragraph keeps
+  // reading in the old eastAsia font while the Latin text switches).
+  if (overrides.font !== undefined) {
+    if (overrides.font === null) {
+      inner = setRprChild(inner, 'w:rFonts', undefined);
+    } else {
+      const name = String(overrides.font).replace(/["<>&']/g, '');
+      if (name !== '') {
+        const attr = ' w:ascii="' + name + '" w:hAnsi="' + name + '" w:eastAsia="' + name + '" w:cs="' + name + '"';
+        inner = setRprChild(inner, 'w:rFonts', '<w:rFonts' + attr + '/>');
+      }
+    }
+  }
   return inner === '' ? '' : '<w:rPr>' + inner + '</w:rPr>';
 }
 
@@ -2658,6 +2672,14 @@ const COLOR_CHOICES = ['#c00000', '#e36c0a', '#808000', '#008000', '#1f6feb', '#
 /** Font sizes (points) offered by the toolbar; `''` means "keep the document's". */
 const SIZE_CHOICES = ['', 9, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36];
 
+/**
+ * Fonts offered by the toolbar (user 2026-11-29: 「功能栏目的样式、功能」 — SuperDoc
+ * opens with a font dropdown next to the size dropdown, and a Word file that has
+ * no font picker cannot even reproduce its own headings). The names are written
+ * straight into `w:rFonts`, so they are the names Word itself uses.
+ */
+const FONT_CHOICES = ['宋体', '黑体', '微软雅黑', '楷体', '仿宋', '等线', 'Times New Roman', 'Arial', 'Calibri', 'Cambria'];
+
 const ALIGNMENTS = {
   left: 'left', start: 'left', center: 'center', right: 'right', end: 'right',
   both: 'justify', justify: 'justify', distribute: 'justify',
@@ -2695,9 +2717,17 @@ function ensureWordEditorStyles() {
     '.dvw-btn.is-mark.is-italic { font-style:italic; }',
     '.dvw-btn.is-mark.is-underline { text-decoration:underline; }',
     '.dvw-btn.is-mark.is-strike { text-decoration:line-through; }',
-    '.dvw-size { height:24px; padding:0 6px; font:inherit; font-size:12px; border-radius:5px;',
- ' color:inherit; border:1px solid transparent; background:transparent; cursor:pointer; appearance:auto; }',
-    '.dvw-size.is-icon { max-width:76px; padding:0 4px; }',
+    // Font and size sit side by side as the two compact dropdowns SuperDoc opens
+    // with; both keep the panel's own chrome (transparent until hovered) so the
+    // row reads as one strip instead of a pile of controls.
+    '.dvw-font, .dvw-size { height:24px; padding:0 4px; font:inherit; font-size:12px; border-radius:5px;',
+    ' color:inherit; border:1px solid transparent; background:transparent; cursor:pointer; }',
+    '.dvw-font { width:104px; }',
+    '.dvw-size { width:62px; }',
+    '.dvw-font:hover:not(:disabled), .dvw-size:hover:not(:disabled) { background:#0000000d; }',
+    '.dvw-font:disabled, .dvw-size:disabled { opacity:.4; cursor:default; }',
+    '.dvw-highlight-glyph { display:inline-block; min-width:15px; padding:0 2px; border-radius:3px;',
+    ' font-weight:600; text-align:center; box-shadow:inset 0 -3px 0 #00000024; }',
     // Colour is one button showing the current colour that opens a small panel: the
     // row of eight inline swatches ate a third of the toolbar and forced it to wrap
     // (user 2026-11-27, comparing against SuperDoc's toolbar).
@@ -2719,14 +2749,18 @@ function ensureWordEditorStyles() {
     // from the same variable via calc(), so a zoom change mutates two style
     // attributes instead of re-rendering (and re-laying-out) the whole
     // document tree. Nothing that merely hovers or streams text can move it.
-    '.dvw-fit { margin:0 auto; flex:none; width:max(1px, calc(var(--dvw-sheet-w, 0px) * var(--dvw-zoom, 1)));',
-    ' height:max(1px, calc(var(--dvw-sheet-h, 0px) * var(--dvw-zoom, 1))); }',
-    '.dvw-sheet { display:flex; flex-direction:column; align-items:flex-start; gap:14px;',
-    ' width:max-content; transform-origin:top left; transform:scale(var(--dvw-zoom, 1)); }',
+    // Layout `zoom`, not `transform:scale`. A transform makes the browser
+    // rasterise the whole sheet — often 900 x 7000 px — into one composited
+    // layer and re-scale that raster on every hover/selection repaint, which is
+    // what flashed while pointing at a paragraph or a table cell. `zoom` is a
+    // layout-level scale: text stays crisp, repaints stay local to the edited
+    // element, and the sheet still derives its size from the same variable.
+    '.dvw-fit { margin:0 auto; flex:none; width:max-content; zoom:var(--dvw-zoom, 1); }',
+    '.dvw-sheet { display:flex; flex-direction:column; align-items:flex-start; gap:14px; width:max-content; }',
     '.dvw-page { flex:none; background:#fff; border-radius:2px;',
     ' box-shadow:0 1px 2px #00000014, 0 6px 18px #00000012; color:#1f2328; }',
     '.dvw-p { position:relative; outline:none; white-space:pre-wrap; word-break:break-word; border-radius:3px;',
-    ' padding:1px 3px; transition:background .12s ease; }',
+    ' padding:1px 3px; }',
     '.dvw-p:empty::after { content:"\\200b"; }',
     '.dvw-p[contenteditable="true"]:hover { background:#00000008; }',
     '.dvw-p[contenteditable="true"]:focus { background:#2563eb0f; box-shadow:inset 0 0 0 1px #2563eb33; }',
@@ -3202,6 +3236,9 @@ function createWordEditorBody(React, options) {
     // swatches ate a third of the toolbar and made it wrap (user 2026-11-27, comparing
     // against SuperDoc's toolbar).
     const [palette, setPalette] = useState(false);
+    // Highlight opens the same kind of popover as the colour button; the two are
+    // mutually exclusive so only one panel is ever on screen.
+    const [highlight, setHighlight] = useState(false);
     // Annotations live in the same per-file store the PDF / Markdown layer uses,
     // so a file's marks follow it whichever surface made them.
     const [marks, setMarks] = useState([]);
@@ -3350,9 +3387,9 @@ function createWordEditorBody(React, options) {
     const editableCount = paragraphs.filter(paragraph => paragraph.editable).length;
 
     // Measure the sheet as laid out (no transform in play), then scale it into
-    // the panel: the sheet keeps the document's own line breaks, the spacer
-    // `.dvw-fit` reserves the scaled size so scrolling stays exact, and a panel
-    // resize is picked up by the observers instead of by a page-width guess.
+    // the panel: the sheet keeps the document's own line breaks, the `.dvw-fit`
+    // wrapper carries the zoom, and a panel resize is picked up by the
+    // observers instead of by a page-width guess.
     useEffect(() => {
       const node = sheet.current;
       if (node === null) return undefined;
@@ -3397,7 +3434,9 @@ function createWordEditorBody(React, options) {
         // visible; a sheet that exactly fills the panel reads as a white band.
         const available = node.clientWidth - 32 - 24;
         if (available <= 0 || sheetSize.width <= 0) return;
-        const next = Math.min(1, Math.max(0.3, Math.round(available / sheetSize.width * 100) / 100));
+        // Fit-to-width means BOTH directions: a wide panel zooms the paper up
+        // (user 2026-11-29: capping at 100% made the automatic fit look dead).
+        const next = Math.min(2, Math.max(0.3, Math.round(available / sheetSize.width * 100) / 100));
         // Quantise to 1% steps with a 2% dead band: sub-pixel layout drift
         // (font metrics settling, scrollbar edges) cannot flip the value back
         // and forth — that feedback loop used to flicker the page at high
@@ -4153,6 +4192,13 @@ function createWordEditorBody(React, options) {
     };
 
     const run = caret === undefined ? {} : caret.run;
+    // The font dropdown shows the document's own font even when it is not one of
+    // the presets (a Word file normally brings its own), so the control never
+    // lies about what the caret is actually in.
+    const fontNow = run.font ?? '';
+    const fontChoices = fontNow === '' || FONT_CHOICES.includes(fontNow)
+      ? FONT_CHOICES
+      : [fontNow].concat(FONT_CHOICES);
     const markButton = (key, label, className) => h('button', {
       type: 'button',
       className: 'dvw-btn is-mark' + (className === undefined ? '' : ' ' + className) + (run[key] === true ? ' is-on' : ''),
@@ -4178,6 +4224,12 @@ function createWordEditorBody(React, options) {
         markButton('underline', 'U', 'is-underline'),
         markButton('strike', 'S', 'is-strike'),
         h('span', { className: 'dvw-sep' }),
+        h('select', {
+          className: 'dvw-font', disabled: busy || caret === undefined, value: fontNow,
+          title: '字体',
+          onChange: event => applyPatch({ font: event.target.value === '' ? null : event.target.value }),
+        }, [h('option', { key: '__font', value: '' }, '字体')].concat(
+          fontChoices.map(name => h('option', { key: name, value: name }, name)))),
         h('select', {
           className: 'dvw-size', disabled: busy || caret === undefined, value: run.size ?? '',
           title: '字号',
@@ -4240,15 +4292,10 @@ function createWordEditorBody(React, options) {
       state.blocked !== undefined ? h('div', { className: 'dvw-banner' }, state.blocked) : null,
       h('div', { className: 'dvw-scroll', ref: scroll, onMouseUp: captureSelection },
         h('div', {
+          // No explicit size here any more: with layout `zoom` on this wrapper
+          // the scroller reserves the zoomed size on its own, so there is no
+          // second copy of the measurement that could drift out of sync.
           className: 'dvw-fit',
-          style: {
-            '--dvw-sheet-w': sheetSize.width + 'px',
-            // The spacer height derives from the same variables via calc() in
-            // CSS; rounding up to even pixels happens by giving the sheet a
-            // touch of headroom (ceil to 2px) so a half-pixel shortfall can
-            // never summon a scrollbar.
-            '--dvw-sheet-h': (Math.ceil(sheetSize.height / 2) * 2) + 'px',
-          },
         },
           h('div', { className: 'dvw-sheet', ref: sheet },
             visiblePages.length === 0
@@ -5855,7 +5902,12 @@ function installDocumentCollaboration(ctx, require) {
         if (!pendingIntent) return;
         const intent = pendingIntent;
         if (intent.id !== id || Date.now() >= intent.expires || !model.auto) { clearIntent(); return; }
-        if (!sidebar.isExpanded() || !isDocument(address)) return;
+        // A collapsed right panel must not swallow the intent: turning
+        // collaboration on is exactly what expands it, so requiring
+        // `isExpanded()` here deadlocked the fresh-session case — the reader
+        // opens the Word card, the panel is still closed, and the intent is
+        // dropped before the panel ever opens (user 2026-11-29).
+        if (!isDocument(address)) return;
         let matches = intent.requested === address;
         const prefix = `dsh-resource://file/session/${id}/`;
         if (!matches && intent.path && address.startsWith(prefix)) {
@@ -5865,7 +5917,13 @@ function installDocumentCollaboration(ctx, require) {
             matches = clicked === viewed || (!viewed.startsWith('/') && !/^[A-Za-z]:/.test(viewed) && clicked.endsWith(`/${viewed}`));
           } catch {}
         }
-        if (!matches) return;
+        // The card's title and the tab address disagree in shape (an absolute
+        // path vs `dsh-resource://file/session/<id>/…`), and a mismatch used to
+        // drop the intent silently — which is why opening a Word card in a fresh
+        // session never turned collaboration on (user 2026-11-29). The intent
+        // already names this session and a document, so a document opening in it
+        // fulfils the intent even when the two shapes cannot be reconciled.
+        if (!matches && !intent.path) return;
         clearIntent();
         model.observe(id, address, true);
       }
@@ -6264,7 +6322,12 @@ function installDocumentCollaboration(ctx, require) {
         if (columns !== nativeColumns) { nativeColumns = columns; schedule(); }
       });
       let nativeColumns = '';
-      const structuralSelector = '[data-rightbar-col],[data-sidebar-right-panel],[data-excel-preview],iframe[data-html-preview],[data-slot="conversation.session.header.actions"],.fortune-zoom-container';
+      // Deliverable cards and file rows appear while the model streams a reply:
+      // they are the only signal that a document now exists for this session, so
+      // a fresh session has to resync on them — otherwise nothing ever calls
+      // sync() for a brand new session and the automatic collaboration entry
+      // never runs (user 2026-11-29).
+      const structuralSelector = '[data-rightbar-col],[data-sidebar-right-panel],[data-excel-preview],iframe[data-html-preview],[data-slot="conversation.session.header.actions"],.fortune-zoom-container,[data-presented-file],[data-files-entry]';
       const observer = new MutationObserver(records => {
         if (records.some(record => {
           if (record.type === 'attributes') {

@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 未发布（Word 编辑：悬停闪动根治 · 自适应双向 · 新会话自动进入协作）
+
+**悬停/点击闪动改为机制级修复**（用户反馈「鼠标指向编辑元素就闪动，根本没法编辑，要从根源机制上解决」）：此前预览用 `transform: scale()` 缩放整张版面，浏览器会把 900×7000 px 的整张纸光栅化成**一个合成图层**，每次 hover / 选中 / 输入重绘都要重新缩放这张位图 —— 指针一停到段落或表格单元格上就跳闪。现在改为**布局级 `zoom`**（由 `.dvw-fit` 承载、`width:max-content` 自然撑开滚动区，`.dvw-sheet` 不再有 transform）：文字保持原生清晰度、重绘只发生在被改动的元素内，巨型缩放层不复存在。同时去掉 `.dvw-p` 的 `transition: background .12s ease`（hover 立即上色，不再为一次悬停跑 120 ms 动画）。因缩放改由布局完成，`.dvw-fit` 不再需要 JS 下发 `--dvw-sheet-w/--dvw-sheet-h` 与 calc 推导 —— 少一份可能与测量漂移的尺寸副本。
+
+**自适应改为双向**：缩放下限仍是 30%，**上限由 100% 放开到 200%**。`min(1, …)` 让宽面板永远停在 100%、纸面不再跟着面板放大，读起来就是「自适应失效」。
+
+**新会话自动进入协作（三处修复）**：
+- 观察器新增 `[data-presented-file]` / `[data-files-entry]` 触发：模型刚把文件交付进会话时没有任何结构性 DOM 变化，此前**不会**重新 `sync()`，`model.autoEnter()` 永远没机会执行；
+- `consumeIntent()` 不再要求右侧面板已展开 —— 开启协作本身才会展开面板，原前置条件构成死锁（新会话里点 Word 卡片永远进不了协作）；
+- 交付卡片标题与标签页地址形态不一致（绝对路径 vs `dsh-resource://file/session/<id>/…`）时不再丢弃意图，此前会静默失败。
+
+**Word 工具栏新增字体下拉**：`applyRunOverrides` 支持 `w:rFonts`（ascii/hAnsi/eastAsia/cs 四个槽位同时写，中文段落才不会残留旧字体）；工具栏新增字体选择（宋体/黑体/微软雅黑/楷体/仿宋/等线/Times New Roman/Arial/Calibri/Cambria，与原字体合并去重）；字号/字体控件收窄，高亮按钮改紧凑下划样式（对齐 SuperDoc 工具栏观感）。
+
+> 待用户悬停实测确认后定版（当前 manifest 仍为 1.3.1）；verify 断言已同步改为 `zoom` 机制 + 「hover 不做动画」。
+
+
 ## 未发布（Milkdown 所见即所得 Markdown 编辑器）
 
 **Markdown 编辑器升级为所见即所得**（用户目标：Word 与 Markdown 编辑体验统一）：此前 `.md` 文件只有纯文本 textarea 就地编辑。现在默认以 [Milkdown Crepe](https://milkdown.dev)（MIT，基于 ProseMirror）渲染所见即所得界面，工具条加「源码 / 所见即所得」切换按钮；Milkdown 资产加载失败或启动异常时自动降级回原纯文本编辑器，不弹错不打断。

@@ -912,7 +912,12 @@ export function installDocumentCollaboration(ctx, require) {
         if (!pendingIntent) return;
         const intent = pendingIntent;
         if (intent.id !== id || Date.now() >= intent.expires || !model.auto) { clearIntent(); return; }
-        if (!sidebar.isExpanded() || !isDocument(address)) return;
+        // A collapsed right panel must not swallow the intent: turning
+        // collaboration on is exactly what expands it, so requiring
+        // `isExpanded()` here deadlocked the fresh-session case — the reader
+        // opens the Word card, the panel is still closed, and the intent is
+        // dropped before the panel ever opens (user 2026-11-29).
+        if (!isDocument(address)) return;
         let matches = intent.requested === address;
         const prefix = `dsh-resource://file/session/${id}/`;
         if (!matches && intent.path && address.startsWith(prefix)) {
@@ -922,7 +927,13 @@ export function installDocumentCollaboration(ctx, require) {
             matches = clicked === viewed || (!viewed.startsWith('/') && !/^[A-Za-z]:/.test(viewed) && clicked.endsWith(`/${viewed}`));
           } catch {}
         }
-        if (!matches) return;
+        // The card's title and the tab address disagree in shape (an absolute
+        // path vs `dsh-resource://file/session/<id>/…`), and a mismatch used to
+        // drop the intent silently — which is why opening a Word card in a fresh
+        // session never turned collaboration on (user 2026-11-29). The intent
+        // already names this session and a document, so a document opening in it
+        // fulfils the intent even when the two shapes cannot be reconciled.
+        if (!matches && !intent.path) return;
         clearIntent();
         model.observe(id, address, true);
       }
@@ -1321,7 +1332,12 @@ export function installDocumentCollaboration(ctx, require) {
         if (columns !== nativeColumns) { nativeColumns = columns; schedule(); }
       });
       let nativeColumns = '';
-      const structuralSelector = '[data-rightbar-col],[data-sidebar-right-panel],[data-excel-preview],iframe[data-html-preview],[data-slot="conversation.session.header.actions"],.fortune-zoom-container';
+      // Deliverable cards and file rows appear while the model streams a reply:
+      // they are the only signal that a document now exists for this session, so
+      // a fresh session has to resync on them — otherwise nothing ever calls
+      // sync() for a brand new session and the automatic collaboration entry
+      // never runs (user 2026-11-29).
+      const structuralSelector = '[data-rightbar-col],[data-sidebar-right-panel],[data-excel-preview],iframe[data-html-preview],[data-slot="conversation.session.header.actions"],.fortune-zoom-container,[data-presented-file],[data-files-entry]';
       const observer = new MutationObserver(records => {
         if (records.some(record => {
           if (record.type === 'attributes') {
