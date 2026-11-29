@@ -1838,7 +1838,7 @@ export function installWordEditor(ctx, require) {
   };
   // TEMPORARY page-load probe: install the stylesheet and measure the layout
   // zoom mechanism even when no panel is open, so a fresh tab always reports.
-  try { ensureWordEditorStyles(); probeLayoutZoom(); } catch { /* a probe must never break the plugin */ }
+  try { ensureWordEditorStyles(); } catch { /* the stylesheet is best-effort */ }
   ctx.inject(['slots', 'documentPreviews'], scoped => {
     if (!scoped.slots || typeof scoped.slots.register !== 'function') return;
     if (!scoped.documentPreviews || typeof scoped.documentPreviews.register !== 'function') return;

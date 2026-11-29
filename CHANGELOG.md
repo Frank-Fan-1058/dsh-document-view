@@ -18,7 +18,7 @@
 **Word 工具栏新增字体下拉**：`applyRunOverrides` 支持 `w:rFonts`（ascii/hAnsi/eastAsia/cs 四个槽位同时写，中文段落才不会残留旧字体）；工具栏新增字体选择（宋体/黑体/微软雅黑/楷体/仿宋/等线/Times New Roman/Arial/Calibri/Cambria，与原字体合并去重）；字号/字体控件收窄，高亮按钮改紧凑下划样式（对齐 SuperDoc 工具栏观感）。
 
 > 待用户实测确认后定版（当前 manifest 仍为 1.3.1）；verify 断言已同步为「缩放值直接内联在 `.dvw-fit`（不再有 `--dvw-zoom`）」与「页面盒是 border-box」。
-> 本轮还临时带着一组自查上报（把缩放链路与渲染次数写进 `document.title` 与左下角读数框），定位完即撤。
+> 2026-11-29 19:58 现场读数已确认修复生效（`fitInline:0.87`、computed `zoom:0.87`、纸面 `794px` = A4），临时自查上报（缩放链路 / 渲染次数 / 左下角读数框）已全部撤除。
 
 ## 未发布（Milkdown 所见即所得 Markdown 编辑器）
 

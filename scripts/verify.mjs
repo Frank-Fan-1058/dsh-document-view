@@ -408,6 +408,9 @@ console.log('== word panel layout ==');
   // `pageWidth` is `w:pgSz` — the paper WITH its margins — so the page box has to
   // be border-box. As content-box the margins were added to the paper: A4 measured
   // 975px wide instead of 793.7px and every table column inherited the error.
+  // The diagnostics that found the 2026-11-29 fit bug were temporary; a leftover
+  // call site would throw on panel mount and be swallowed by a try/catch.
+  check('no leftover diagnostics helper is called', !client.includes('diagReport') && !client.includes('probeLayoutZoom'));
   check('the page box is the paper, margins included',
     client.includes("boxSizing: 'border-box',")
     && !client.includes("boxSizing: 'content-box',")
