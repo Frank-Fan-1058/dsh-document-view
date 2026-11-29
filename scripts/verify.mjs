@@ -434,6 +434,11 @@ console.log('== word panel layout ==');
     && client.includes('Math.min(2, Math.max(0.3,'));
   check('an editable paragraph animates nothing on hover',
     !client.includes('transition:background .12s ease'));
+  // In a table cell the editable block is the whole cell, so a focus tint
+  // repainted the cell on every caret blink and read as the cell flashing
+  // (user 2026-11-29 「单元格点进去还是闪烁」). The caret is the cue now.
+  check('an editable paragraph paints nothing on focus either',
+    !client.includes(':focus { background:#2563eb0f'));
   check('sheet style carries no zoom property', !client.includes("paddingLeft: twips(page.marginLeft),\n      zoom,"));
 }
 

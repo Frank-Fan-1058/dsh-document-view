@@ -2772,9 +2772,10 @@ function ensureWordEditorStyles() {
     // No hover paint on an editable paragraph: the whole document is one tall
     // sheet inside a scroll container, so recolouring a paragraph on hover can
     // repaint the sheet's layer — that is what read as the page flashing while
-    // the pointer moved (user 2026-11-29). Focus keeps its cue: focusing is a
-    // deliberate act, and it happens once per click, not per pixel.
-    '.dvw-p[contenteditable="true"]:focus { background:#2563eb0f; box-shadow:inset 0 0 0 1px #2563eb33; }',
+    // the pointer moved (user 2026-11-29). Focus paints nothing either: in a
+    // table cell the block IS the cell, and the caret repaints it twice a second
+    // while it blinks, which read as the cell flashing.
+    // (no `:focus` rule: the caret is the only focus cue, as in Word)
     '.dvw-p.is-edited { background:#fff8c5; box-shadow:inset 2px 0 0 #f0b429; }',
     '.dvw-p.is-locked { color:var(--dsw-alias-label-tertiary,#8a8f98); box-shadow:inset 2px 0 0 #d5d9e0; }',
     '.dvw-lock { font-size:10px; color:var(--dsw-alias-label-quaternary,#a4a9b1); background:#00000008;',
@@ -3225,6 +3226,10 @@ function readSegments(node, previous) {
  * @param React - the `react` module handed to this bundle.
  * @returns the component registered under {@link DOCX_EDITOR_ID}.
  */
+// TEMP-DIAG (remove before release): a console-only instrument for the cell
+// flicker hunt. It draws nothing on screen and is read with `bsk console`.
+const DOCX_DIAG = { renders: 0, selects: 0, zooms: 0, measures: 0, focusin: 0, zoom: 1, sheetW: 0, sheetH: 0 };
+
 function createWordEditorBody(React, options) {
   const { useCallback, useEffect, useRef, useState } = React;
   const h = React.createElement;
@@ -3260,6 +3265,11 @@ function createWordEditorBody(React, options) {
     const [zoom, setZoom] = useState(1);
     const [sheetSize, setSheetSize] = useState({ width: 0, height: 0 });
     const [caret, setCaret] = useState(undefined);
+    // TEMP-DIAG (remove before release).
+    DOCX_DIAG.renders += 1;
+    DOCX_DIAG.zoom = zoom;
+    DOCX_DIAG.sheetW = sheetSize.width;
+    DOCX_DIAG.sheetH = sheetSize.height;
     // The colour palette is a popover instead of eight inline swatches: the row of
     // swatches ate a third of the toolbar and made it wrap (user 2026-11-27, comparing
     // against SuperDoc's toolbar).
@@ -3330,6 +3340,22 @@ function createWordEditorBody(React, options) {
 
     useEffect(() => {
       ensureWordEditorStyles();
+      // TEMP-DIAG (remove before release): one line a second, plus every
+      // focus change. If the counts climb while the pointer sits still, the
+      // panel is re-rendering in a loop; if they stay flat, the flash is
+      // paint, not React.
+      const timer = setInterval(() => {
+        console.log('[dvw-diag]', JSON.stringify(DOCX_DIAG));
+      }, 1000);
+      const onFocusIn = event => {
+        DOCX_DIAG.focusin += 1;
+        console.log('[dvw-diag] focusin', DOCX_DIAG.renders, event.target && event.target.className);
+      };
+      document.addEventListener('focusin', onFocusIn, true);
+      return () => {
+        clearInterval(timer);
+        document.removeEventListener('focusin', onFocusIn, true);
+      };
     }, []);
 
     // Open the package whenever a new buffer arrives. A reload of the same file
@@ -3422,6 +3448,7 @@ function createWordEditorBody(React, options) {
       const node = sheet.current;
       if (node === null) return undefined;
       const measure = () => {
+        DOCX_DIAG.measures += 1;
         const width = node.offsetWidth;
         const height = node.offsetHeight;
         setSheetSize(current => current.width === width && current.height === height
@@ -3448,6 +3475,8 @@ function createWordEditorBody(React, options) {
       const apply = next => {
         if (next === applied) return;
         applied = next;
+        DOCX_DIAG.zooms += 1;
+        DOCX_DIAG.zoom = next;
         setZoom(next);
       };
       if (!fitWidth) { apply(1); return undefined; }
@@ -3645,6 +3674,7 @@ function createWordEditorBody(React, options) {
         const node = scroll.current;
         if (node === null) return undefined;
         const selection = window.getSelection();
+        DOCX_DIAG.selects += 1;
         if (selection === null || selection.rangeCount === 0) { caretRef.current = undefined; setCaret(undefined); return undefined; }
         const range = selection.getRangeAt(0);
         let element = range.startContainer;
