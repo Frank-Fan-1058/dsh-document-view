@@ -387,7 +387,9 @@ console.log('== word panel layout ==');
   const client = readFileSync(root + 'client.js', 'utf8');
   check('sheet is scaled with a transform', client.includes("transform: 'scale(' + zoom + ')'"));
   check('spacer reserves the scaled size', client.includes('Math.round(sheetSize.width * zoom)')
-    && client.includes('Math.ceil(sheetSize.height * zoom)'));
+    // Height is quantised to the 2px grid (round up) so sub-pixel drift can
+    // never summon a scrollbar: ceil(h*z/2)*2.
+    && client.includes('Math.ceil((sheetSize.height * zoom) / 2) * 2'));
   check('sheet style carries no zoom property', !client.includes("paddingLeft: twips(page.marginLeft),\n      zoom,"));
 }
 

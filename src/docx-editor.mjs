@@ -119,7 +119,7 @@ function ensureWordEditorStyles() {
     '.dvw-banner { flex:none; padding:6px 10px; font-size:12px; background:#fff6e5; color:#8a5a00;',
     ' border-bottom:1px solid #f0d9a8; }',
     '.dvw-banner.is-error { background:#fdecec; color:#9b1c1c; border-bottom-color:#f3c2c2; }',
-    '.dvw-scroll { flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable; padding:14px 16px 24px; background:#e9ecf1; }',
+    '.dvw-scroll { flex:1; min-height:0; overflow-y:scroll; overflow-x:auto; scrollbar-gutter:stable; padding:14px 16px 24px; background:#e9ecf1; }',
     '.dvw-fit { margin:0 auto; flex:none; }',
     '.dvw-sheet { display:flex; flex-direction:column; align-items:flex-start; gap:14px;',
     ' width:max-content; transform-origin:top left; }',
@@ -774,23 +774,48 @@ export function createWordEditorBody(React, options) {
       if (!fitWidth) { setZoom(1); return undefined; }
       const node = scroll.current;
       if (node === null) return undefined;
-      const update = () => {
+      let frame = 0;
+      let settle = 0;
+      let settledOnce = false;
+      const apply = () => {
         // Leave a strip of desk on each side so the paper's edge stays
         // visible; a sheet that exactly fills the panel reads as a white band.
         const available = node.clientWidth - 32 - 24;
         if (available <= 0 || sheetSize.width <= 0) return;
-        const next = Math.min(1, Math.max(0.3, Math.round(available / sheetSize.width * 1000) / 1000));
-        // Hysteresis: a few px of layout drift (font metrics settling, panel
-        // animation, scrollbar edges) must not flip the zoom back and forth —
-        // that feedback loop made the page flicker at high frequency and text
-        // impossible to select. 1% is far below what an eye can notice.
-        setZoom(current => (Math.abs(current - next) < 0.01 ? current : next));
+        const next = Math.min(1, Math.max(0.3, Math.round(available / sheetSize.width * 100) / 100));
+        // Hysteresis + quantisation to 1% steps: sub-pixel layout drift (font
+        // metrics settling, scrollbar edges) must not flip the zoom back and
+        // forth — that feedback loop made the page flicker at high frequency
+        // and text impossible to select. A 1% step is far below what an eye
+        // can notice, and once quantised the value can only sit on the coarse
+        // grid, so the loop has no ramp to walk.
+        setZoom(current => (Math.abs(current - next) < 0.02 ? current : next));
+      };
+      // Debounce into a quiet window: while a panel resize ANIMATION is
+      // streaming (every frame fires the observer), each intermediate zoom
+      // re-lays-out the whole document — that rendered as sustained flicker.
+      // Apply immediately only for the first event (initial layout, user
+      // toggled fit mode); every following burst waits for the size to stop
+      // changing for a moment, then lands the zoom exactly once.
+      const update = () => {
+        if (settle !== 0) clearTimeout(settle);
+        settle = setTimeout(() => {
+          settledOnce = true;
+          apply();
+        }, 120);
+        if (!settledOnce && frame === 0) {
+          frame = requestAnimationFrame(() => { frame = 0; settledOnce = true; apply(); });
+        }
       };
       update();
       if (typeof ResizeObserver === 'function') {
         const observer = new ResizeObserver(update);
         observer.observe(node);
-        return () => observer.disconnect();
+        return () => {
+          observer.disconnect();
+          if (frame !== 0) cancelAnimationFrame(frame);
+          if (settle !== 0) clearTimeout(settle);
+        };
       }
       window.addEventListener('resize', update);
       return () => window.removeEventListener('resize', update);
@@ -1604,10 +1629,13 @@ export function createWordEditorBody(React, options) {
           className: 'dvw-fit',
           style: {
             width: Math.max(1, Math.round(sheetSize.width * zoom)),
-            // Ceil the height so the spacer never comes up short of the scaled
-            // content — a half-pixel shortfall used to summon a vertical
-            // scrollbar (and with it a full re-layout) out of nowhere.
-            height: Math.max(1, Math.ceil(sheetSize.height * zoom)),
+            // Quantise the spacer height to the 2px grid and round UP: the
+            // spacer must never come up short of the scaled content (a
+            // half-pixel shortfall used to summon a vertical scrollbar — and
+            // with it a full re-layout — out of nowhere), and a coarse grid
+            // keeps ±0.5px font-metric drift from flipping the box size at
+            // all.
+            height: Math.max(1, Math.ceil((sheetSize.height * zoom) / 2) * 2),
           },
         },
           h('div', { className: 'dvw-sheet', ref: sheet, style: { transform: 'scale(' + zoom + ')' } },

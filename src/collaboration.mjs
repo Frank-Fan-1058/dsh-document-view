@@ -1223,6 +1223,14 @@ export function installDocumentCollaboration(ctx, require) {
         const sessionRoot = document.querySelector(`[data-sidebar-right-session="${CSS.escape(id)}"]`) || right || document;
         const htmlPreview = !!sessionRoot.querySelector('iframe[data-html-preview]');
         const docs = inventory.filter(entry => entry.sessionId === id && isDocument(entry.contentId)).length + (htmlPreview ? 1 : 0);
+        // A document the AI just wrote shows up as a deliverable card / file
+        // mention in the conversation before anybody opens it. That presence —
+        // not only an opened tab — is "查看文档" under auto mode: enter
+        // collaboration for the session's first document by itself. (.md/.docx
+        // only; HTML previews and images stay out of this.)
+        const presentedDocument = !!sessionRoot.querySelector(
+          '[data-presented-file] button[title$=".md"],[data-presented-file] button[title$=".docx"],[data-presented-file] button[title$=".MD"],[data-presented-file] button[title$=".DOCX"]');
+        if (presentedDocument) model.autoEnter(id);
         model.observeCount(id, docs);
         consumeIntent(id, address);
         const expanded = sidebar.isExpanded();

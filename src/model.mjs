@@ -39,7 +39,8 @@ export class CollaborationState {
         this.sessions[id] = {
           enabled: value.enabled === true,
           ratio: clampRatio(value.ratio),
-          suppressed: typeof value.suppressed === 'string' ? value.suppressed : ''
+          suppressed: typeof value.suppressed === 'string' ? value.suppressed : '',
+          autoEntered: value.autoEntered === true,
         };
       }
     } catch { /* Storage corruption must never block the shell. */ }
@@ -76,6 +77,7 @@ export class CollaborationState {
           enabled: value.enabled === true,
           ratio: clampRatio(value.ratio),
           suppressed: typeof value.suppressed === 'string' ? value.suppressed : '',
+          autoEntered: value.autoEntered === true,
         };
       }
       this.storage.setItem(STORAGE_KEY, JSON.stringify({ auto, ...(autoSource ? { autoSource } : {}), sessions }));
@@ -95,6 +97,7 @@ export class CollaborationState {
           enabled: value.enabled === true,
           ratio: clampRatio(value.ratio),
           suppressed: typeof value.suppressed === 'string' ? value.suppressed : '',
+          autoEntered: value.autoEntered === true,
         };
       }
       for (const id of this.dirty) if (id !== 'auto') sessions[id] = this.session(id);
@@ -106,6 +109,9 @@ export class CollaborationState {
     const session = this.session(id);
     session.enabled = !session.enabled;
     session.suppressed = session.enabled ? '' : address || '';
+    // A manual flip is the user's word for this session: switching it OFF also
+    // stops the auto-enter above from flipping it back on at the next sync.
+    if (!session.enabled) session.autoEntered = true;
     this.dirty.add(id);
     this.save();
   }
@@ -118,11 +124,41 @@ export class CollaborationState {
       this.save();
     }
   }
+  // 「查看文档时自动进入协作模式」on + the AI just presented a document in the
+  // conversation (a deliverable card / file mention appeared): enter
+  // collaboration by itself — nobody has clicked the file yet. Once per
+  // session: a manual off by the user stays off for the rest of the session.
+  autoEnter(id) {
+    if (!this.auto || !id) return false;
+    const session = this.session(id);
+    if (session.enabled || session.autoEntered === true) return false;
+    session.enabled = true;
+    session.suppressed = '';
+    session.autoEntered = true;
+    this.dirty.add(id);
+    this.save();
+    return true;
+  }
   observeCount(id, count) {
     const previous = this.counts.get(id);
     this.counts.set(id, count);
     if (previous > 0 && count === 0) {
       this.session(id).enabled = false;
+      this.dirty.add(id);
+      this.save();
+      return;
+    }
+    // 「查看文档时自动进入协作模式」on and the session's FIRST document just
+    // appeared (the AI wrote the file; nobody clicked it yet): enter
+    // collaboration by itself. Once per session — the user's manual off stays
+    // off for the rest of the session, and documents added to an already
+    // collaborating session change nothing.
+    if (previous === undefined && count > 0 && this.auto
+      && !this.session(id).enabled && this.session(id).autoEntered !== true) {
+      const session = this.session(id);
+      session.enabled = true;
+      session.suppressed = '';
+      session.autoEntered = true;
       this.dirty.add(id);
       this.save();
     }
