@@ -385,13 +385,33 @@ console.log('== word panel layout ==');
   check('desk paints a literal grey behind the paper', deskLine.includes('background:#e9ecf1') && !deskLine.includes('var(--'));
   check('pages sit in a measured, scaled sheet', source.includes("'.dvw-fit {") && source.includes("'.dvw-sheet {"));
   const client = readFileSync(root + 'client.js', 'utf8');
-  // Layout `zoom`, not `transform:scale`: a transformed sheet becomes one giant
-  // composited raster, and re-scaling that raster on every hover or selection
-  // repaint is exactly what flashed while pointing at a paragraph.
-  check('sheet is scaled with layout zoom, not a transform',
-    client.includes('zoom:var(--dvw-zoom, 1)')
-    && !client.includes('transform:scale(var(--dvw-zoom')
-    && !client.includes("transform: 'scale(' + zoom + ')'"));
+  // The fit value is React state rendered straight onto the wrapper. It used to
+  // travel as the `--dvw-zoom` custom property, and a value that only exists as a
+  // CSS variable can be dropped without a trace — the page then sat at 100% while
+  // the button still read the last percentage it computed (user 2026-11-29,
+  // "word 没自适应").
+  check('the fit zoom is written straight onto the wrapper',
+    !client.includes("setProperty('--dvw-zoom'")
+    && !client.includes('zoom:var(--dvw-zoom')
+    && !client.includes('--dvw-sheet-w')
+    && !client.includes('--dvw-sheet-h')
+    && client.includes('const [zoom, setZoom] = useState(1)')
+    && client.includes('setZoom(next)')
+    && client.includes("CSS.supports('zoom', '0.5')"));
+  // Layout `zoom` scales the box AND the space it reserves, so the sheet needs no
+  // transform — and never both at once. Before Chromium 128 the wrapper takes an
+  // explicit pixel size and the sheet carries the transform instead.
+  check('the fit uses layout zoom, with a transform fallback',
+    client.includes('? { zoom: String(zoom) }')
+    && client.includes("transform: 'scale(' + zoom + ')', transformOrigin: 'top left'")
+    && !client.includes('transform:scale(var(--dvw-zoom'));
+  // `pageWidth` is `w:pgSz` — the paper WITH its margins — so the page box has to
+  // be border-box. As content-box the margins were added to the paper: A4 measured
+  // 975px wide instead of 793.7px and every table column inherited the error.
+  check('the page box is the paper, margins included',
+    client.includes("boxSizing: 'border-box',")
+    && !client.includes("boxSizing: 'content-box',")
+    && client.includes('A4 rendered 975px wide instead of 793.7px'));
   check('fit wrapper keeps no second copy of the measurement',
     client.includes("'.dvw-fit { margin:0 auto; flex:none; width:max-content;")
     && !client.includes('--dvw-sheet-w')
