@@ -173,14 +173,16 @@ function ensureWordEditorStyles() {
     '.dvw-lock { font-size:10px; color:var(--dsw-alias-label-quaternary,#a4a9b1); background:#00000008;',
     ' border-radius:4px; padding:0 4px; margin-left:6px; cursor:help; user-select:none; }',
     '.dvw-skip { font-size:11px; color:var(--dsw-alias-label-quaternary,#a4a9b1); padding:2px 3px; }',
-    // `height:1px` + `height:inherit` + a full-height paragraph is the only way to
-    // make a cell's editable block fill the cell. Without it the paragraph is one
-    // text line tall and a click on the rest of the cell lands on the <td>, which
-    // is not editable — so no caret appears at all (user 2026-11-29 「光标还是
-    // 进不去编辑的那个元素模块」: clicking a cell to edit it did nothing).
-    '.dvw-table { border-collapse:collapse; width:100%; table-layout:fixed; margin:2px 0; height:1px; }',
-    '.dvw-td { border:1px solid #c6ccd5; padding:1px 6px; vertical-align:top; height:inherit; }',
-    '.dvw-td > .dvw-p { height:100%; }',
+    // The cell's editable block used to be stretched with a height:1px table,
+    // height:inherit cells and full-height paragraphs. That chain makes a cell's
+    // height depend on its own content, so a caret landing in one cell re-laid
+    // the table, the sheet's height rippled by a pixel, the size observer fired,
+    // the document re-rendered and the table was laid out again — a render loop
+    // the user saw as the cell flashing (2026-11-30 「单元格点进去还是闪烁」). A cell
+    // is made clickable by focusCell on the row instead, which puts the caret at
+    // the end of the cell's text without any percentage height.
+    '.dvw-table { border-collapse:collapse; width:100%; table-layout:fixed; margin:2px 0; }',
+    '.dvw-td { border:1px solid #c6ccd5; padding:1px 6px; vertical-align:top; }',
     '.dvw-foot { flex:none; padding:4px 10px; font-size:11px;',
     ' color:var(--dsw-alias-label-tertiary,#8a8f98); border-top:1px solid var(--dsw-alias-border-l3,#e3e3e3); }',
     // Marks mirror the PDF flow: an annotated paragraph gets a soft tint and a
@@ -817,9 +819,15 @@ export function createWordEditorBody(React, options) {
       const measure = () => {
         const width = node.offsetWidth;
         const height = node.offsetHeight;
-        setSheetSize(current => current.width === width && current.height === height
-          ? current
-          : { width, height });
+        // The fit only needs the width; the height only moves the transform
+        // fallback wrapper. A caret landing in a table cell ripples the height by
+        // a pixel or two, and feeding that back re-rendered the document and
+        // re-laid the table (the loop behind 「单元格点进去还是闪烁」). A real content
+        // change moves the height by at least a line, so ignore the ripple.
+        setSheetSize(current => {
+          if (current.width === width && Math.abs(current.height - height) <= 24) return current;
+          return { width, height };
+        });
       };
       measure();
       if (typeof ResizeObserver === 'function') {
@@ -1034,22 +1042,32 @@ export function createWordEditorBody(React, options) {
     /** Track where the caret is, so the toolbar can show and change the format. */
     useEffect(() => {
       if (state.status !== 'ready') return undefined;
+      // Clicking a cell walks the selection through the <td> before it lands in
+      // the paragraph, so the same "outside the document" state fires several
+      // times per click. Re-rendering on each of those (the whole document tree)
+      // is what made a click feel like a flash.
+      const clearCaret = () => {
+        if (caretRef.current === undefined) return;
+        caretRef.current = undefined;
+        lastCaret.current = undefined;
+        setCaret(undefined);
+      };
       const onSelectionChange = () => {
         const node = scroll.current;
         if (node === null) return undefined;
         const selection = window.getSelection();
-        if (selection === null || selection.rangeCount === 0) { caretRef.current = undefined; setCaret(undefined); return undefined; }
+        if (selection === null || selection.rangeCount === 0) { clearCaret(); return undefined; }
         const range = selection.getRangeAt(0);
         let element = range.startContainer;
         while (element !== null && element.nodeType !== 1) element = element.parentNode;
         const host = element === null ? null : element.closest('.dvw-p[data-dvw-index]');
-        if (host === null || !node.contains(host)) { caretRef.current = undefined; setCaret(undefined); return undefined; }
+        if (host === null || !node.contains(host)) { clearCaret(); return undefined; }
         const index = Number(host.getAttribute('data-dvw-index'));
         const start = textOffset(host, range.startContainer, range.startOffset);
         const end = textOffset(host, range.endContainer, range.endOffset);
-        if (start === undefined || end === undefined) { caretRef.current = undefined; setCaret(undefined); return undefined; }
+        if (start === undefined || end === undefined) { clearCaret(); return undefined; }
         const paragraph = paragraphs[index];
-        if (paragraph === undefined) { caretRef.current = undefined; setCaret(undefined); return undefined; }
+        if (paragraph === undefined) { clearCaret(); return undefined; }
         const draft = draftOf(paragraph, index);
         const info = { index, start, end, run: runOf(paragraph, segmentAt(draft.segments, start, end)) };
         caretRef.current = info;

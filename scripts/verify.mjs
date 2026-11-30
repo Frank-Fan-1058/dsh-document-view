@@ -419,7 +419,11 @@ console.log('== word panel layout ==');
   // A cell's editable block has to fill the cell, otherwise clicking the cell
   // misses the paragraph and no caret appears (bug reported 2026-11-29).
   check('a table cell is clickable everywhere, not just on its text',
-    client.includes("'.dvw-td > .dvw-p { height:100%; }'") && client.includes('onMouseDown: focusCell'));
+    client.includes('onMouseDown: focusCell') && !client.includes("'.dvw-td > .dvw-p { height:100%; }'"));
+  check('no cell height depends on the cell its own content',
+    !client.includes('vertical-align:top; height:inherit') && !client.includes('table-layout:fixed; margin:2px 0; height:1px'));
+  check('the size observer ignores a caret-sized height ripple',
+    client.includes('Math.abs(current.height - height) <= 24'));
   check('the page box is the paper, margins included',
     client.includes("boxSizing: 'border-box',")
     && !client.includes("boxSizing: 'content-box',")
