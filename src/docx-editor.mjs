@@ -1520,7 +1520,11 @@ export function createWordEditorBody(React, options) {
         shell.removeEventListener('focusin', onIn, true);
         shell.removeEventListener('focusout', onOut, true);
       };
-    }, []);
+      // [] would fire on the first commit, while the package is still loading
+      // and `root.current` is null, and would then never fire again — the
+      // keeper (and every counter in it) simply never installed. Re-install
+      // when the editor reaches its real state.
+    }, [state.status]);
     if (oversized) {
       return h('div', { className: 'dvw-banner' },
         '文件超过 ' + Math.round(DOCX_MAX_BYTES / 1024 / 1024) + ' MB，编辑器未打开；文档视图仍可只读预览。');
