@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 未发布（Word 视图改为不分页：SuperDoc 走 web 流式布局）
+
+**为什么改**：用户 2026-11-30「power doc 在我电脑上编辑非常卡顿」→「superdoc 帮我提升性能，不分页呢」。SuperDoc 默认跑**分页打印引擎**（页高测量、拆页、虚拟化窗口 `{enabled, window: 5, overscan: 1}`），每次输入都要重算分页，长文档里就是逐键卡顿。
+
+**改法**（`src/superdoc-editor.mjs`，一处常量控制）：
+- 新增 `export const SUPERDOC_LAYOUT = 'web'`（改成 `'print'` 即回退分页视图）；
+- 构造参数加 `viewOptions: { layout: SUPERDOC_LAYOUT }` 与 `layoutEngineOptions: { flowMode: 'semantic' }` —— 内容交给**浏览器常规流**重排，容器变宽就重排，没有分页边界，也就没有分页重算；
+- 分页视图才需要的“按面板宽度缩放”整套逻辑（配置里的 `zoom: { mode: 'fit-width' }`、`onReady` 里的三次缩放走查、`ResizeObserver` 里的重拟合）现在只在 `SUPERDOC_LAYOUT === 'print'` 时启用；web 视图宽度天然跟随容器，再缩放就是二次缩放。
+- 代价（已与用户确认口径）：没有页眉/页脚、页码与分页预览；`onPaginationUpdate` 在 web 视图下本来就不触发。
+
+**体检**：新增两条断言 —— `the word tab opens unpaginated (web flow, not the print engine)`、`the print layout still fits to the panel width when it is used`（替换原 `superdoc starts fitted to the panel width`）。
+
 ## 未发布（Word 编辑：自适应真正生效 · 悬停不再重绘 · 新会话自动进入协作）
 
 **自适应失效的真正原因**（用户 2026-11-29 录屏复现：按钮写「71%」、纸面仍按 100% 渲染）：缩放值此前只以 CSS 自定义属性 `--dvw-zoom` 的形式写在滚动容器上，再由 `.dvw-fit` 用 `zoom:var(--dvw-zoom, 1)` 继承。变量一旦丢掉（元素被替换、属性被覆盖）就**毫无痕迹地退回 1**，而按钮文案还留着最后算出的百分比 —— 正好构成「标签 71% + 纸面 100%」。现在缩放值是 **React state**，渲染时直接写进 `.dvw-fit` 的内联样式，**中间层一个不剩**：支持布局 `zoom` 的浏览器（Chromium 128+）用它（同时缩放盒子与它占用的滚动空间）；不支持时（`CSS.supports('zoom','0.5')` 为假）改用显式像素宽高 + `.dvw-sheet` 的 `transform: scale()`，两者互斥。

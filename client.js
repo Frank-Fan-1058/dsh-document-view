@@ -4506,6 +4506,13 @@ function installWordEditor(ctx, require) {
 //
 // Licensing: SuperDoc's editor is AGPL-3.0 and its DOCX engine is proprietary and
 // non-redistributable — hence this split. See NOTICE.md.
+// 2026-11-30 用户要求「不分页」：SuperDoc 的 `web` 视图走浏览器常规流重排
+// （没有分页边界、页眉页脚与页码），重排成本远低于分页打印引擎——这是本机
+// 编辑卡顿的主要开关。改成 'print' 就回到分页视图，`flowMode` 与视角缩放会
+// 一起切回去。
+const SUPERDOC_LAYOUT = 'web';
+const WEB_LAYOUT = SUPERDOC_LAYOUT === 'web';
+
 const SUPERDOC_EDITOR_ID = 'dsh-document-view/superdoc-editor';
 const SUPERDOC_EXTENSIONS = ['docx'];
 const SUPERDOC_STATUS_ROUTE = 'api/dsh-document-view/superdoc/status';
@@ -4780,9 +4787,14 @@ function createSuperdocEditorBody(React) {
             // given. Without it the root grows with the page and spills out of the
             // sidebar tab.
             contained: true,
-            // The panel is a narrow sidebar tab, so the page must be scaled to the
-            // available width instead of being laid out at 100% and overflowing.
-            zoom: { mode: 'fit-width' },
+            // 2026-11-30：不分页（`web` 视图）——内容按浏览器常规流重排，容器变宽
+            // 就重排，不产生分页边界；`semantic` 让排版引擎放弃分页游标。分页打印
+            // 引擎要反复测量页高、拆页、维护虚拟化窗口，正是长文档编辑卡的来源。
+            viewOptions: { layout: SUPERDOC_LAYOUT },
+            layoutEngineOptions: { flowMode: WEB_LAYOUT ? 'semantic' : 'paginated' },
+            // 分页视图里页面是固定宽度，窄侧栏必须按面板宽度缩放否则溢出；
+            // web 视图宽度天然跟随容器，再缩放就是二次缩放，所以不设。
+            zoom: WEB_LAYOUT ? undefined : { mode: 'fit-width' },
             // SuperDoc ships telemetry enabled by default and posts to
             // `ingest.superdoc.dev`. This plugin's promise is "no outbound
             // requests", so it is switched off explicitly.
@@ -4862,28 +4874,32 @@ function createSuperdocEditorBody(React) {
             },
             onReady: () => {
               if (!alive) return;
-              // config.zoom.mode is applied during init; re-assert once the layout
-              // is measured so a resize before ready still ends up fitted, then walk
-              // the zoom down until the mount genuinely stops overflowing.
-              try {
-                created?.setZoomMode?.('fit-width');
-              } catch {
-                // Zoom is cosmetic here: a failure must not break the editor.
-              }
-              if (host.current !== null) fitZoomToWidth(created, host.current);
-              // The engine measures its own viewport a frame or two after `onReady`
-              // (fonts, page metrics), so fit once more after layout settles.
-              const view = doc.defaultView;
-              if (typeof view?.setTimeout === 'function') {
-                view.setTimeout(() => {
-                  if (!alive || host.current === null) return;
-                  try {
-                    created?.setZoomMode?.('fit-width');
-                  } catch {
-                    // Same as above: purely cosmetic.
-                  }
-                  fitZoomToWidth(created, host.current);
-                }, 400);
+              // web 视图由浏览器重排，宽度跟着容器走，不存在「页面比面板宽」这件事，
+              // 所以不跑缩放走查（分页视图才需要）。
+              if (!WEB_LAYOUT) {
+                // config.zoom.mode is applied during init; re-assert once the layout
+                // is measured so a resize before ready still ends up fitted, then walk
+                // the zoom down until the mount genuinely stops overflowing.
+                try {
+                  created?.setZoomMode?.('fit-width');
+                } catch {
+                  // Zoom is cosmetic here: a failure must not break the editor.
+                }
+                if (host.current !== null) fitZoomToWidth(created, host.current);
+                // The engine measures its own viewport a frame or two after `onReady`
+                // (fonts, page metrics), so fit once more after layout settles.
+                const view = doc.defaultView;
+                if (typeof view?.setTimeout === 'function') {
+                  view.setTimeout(() => {
+                    if (!alive || host.current === null) return;
+                    try {
+                      created?.setZoomMode?.('fit-width');
+                    } catch {
+                      // Same as above: purely cosmetic.
+                    }
+                    fitZoomToWidth(created, host.current);
+                  }, 400);
+                }
               }
               setMessage('已就绪');
             }
@@ -4910,6 +4926,7 @@ function createSuperdocEditorBody(React) {
     // The sidebar is resizable: re-fit whenever the mount changes width, otherwise a
     // narrower panel keeps the zoom that fitted the previous width.
     React.useEffect(() => {
+      if (WEB_LAYOUT) return undefined;
       if (instance === null || doc === undefined) return undefined;
       const element = host.current;
       if (element === null) return undefined;

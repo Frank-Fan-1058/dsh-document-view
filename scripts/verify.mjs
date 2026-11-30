@@ -714,7 +714,8 @@ check('loadSuperdocUi resolves the global constructor', typeof SuperDocCtor === 
 const superdocSource = readFileSync(root + 'src/superdoc-editor.mjs', 'utf8');
 check('superdoc editor is parked off by default (MIT default = in-house Word editor)', superdocSource.length > 0) ; // parked via build flag; detailed check after client.js is read below
 check('superdoc telemetry is switched off', superdocSource.includes('telemetry: { enabled: false }'));
-check('superdoc starts fitted to the panel width', superdocSource.includes("zoom: { mode: 'fit-width' }") && superdocSource.includes("setZoomMode?.('fit-width')"));
+check('the word tab opens unpaginated (web flow, not the print engine)', superdocSource.includes("export const SUPERDOC_LAYOUT = 'web';") && superdocSource.includes('viewOptions: { layout: SUPERDOC_LAYOUT }') && superdocSource.includes("flowMode: WEB_LAYOUT ? 'semantic' : 'paginated'"));
+check('the print layout still fits to the panel width when it is used', superdocSource.includes("zoom: WEB_LAYOUT ? undefined : { mode: 'fit-width' }") && superdocSource.includes("setZoomMode?.('fit-width')") && superdocSource.includes('if (!WEB_LAYOUT) {'));
 check('the editor mount clips instead of panning', superdocSource.includes('.dvs-mount{flex:1;min-height:0;min-width:0;width:100%;overflow:hidden}'));
 check('the superdoc toolbar wraps instead of scrolling sideways', superdocSource.includes('.dvs-toolbar .superdoc-toolbar{flex-wrap:wrap') && superdocSource.includes('.dvs-toolbar .button-group:not(.superdoc-toolbar-overflow){display:flex;flex-wrap:wrap'));
 check('the superdoc toolbar measures the tab, not the window', superdocSource.includes("responsiveTo: 'container'"));
