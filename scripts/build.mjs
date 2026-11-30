@@ -40,15 +40,12 @@ ${browser}
       } catch (error) {
         console.warn('[dsh-document-view] markdown editor disabled safely after activation error:', error);
       }
-      if (globalThis.__dshDocumentViewSuperdoc !== false) {
-        // Experiment (2026-11-30, user asked for a different technical path): the
-        // hand-written Word editor kept flickering while a caret sat in a table
-        // cell. SuperDoc is the engine-backed alternative that already exists in
-        // this repo; it is on by default now so the two can be compared on the
-        // same document, and setting globalThis.__dshDocumentViewSuperdoc to
-        // false still parks it at runtime. It only registers when the host can
-        // resolve a local superdoc install, and falls back to the built-in
-        // editor otherwise.
+      if (globalThis.__dshDocumentViewSuperdoc === true) {
+        // Parked again by default (2026-11-30, user asked to go back to the
+        // hand-written Word editor: 「再帮我看看之前自研的底座，能不能在上面改」).
+        // SuperDoc stays available — set globalThis.__dshDocumentViewSuperdoc to
+        // true to register it — and the built-in editor is what a document opens
+        // with. It only ever registers when the host can resolve a local install.
         try {
           installSuperdocEditor(ctx, require);
         } catch (error) {
