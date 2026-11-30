@@ -3226,10 +3226,6 @@ function readSegments(node, previous) {
  * @param React - the `react` module handed to this bundle.
  * @returns the component registered under {@link DOCX_EDITOR_ID}.
  */
-// TEMP-DIAG (remove before release): a console-only instrument for the cell
-// flicker hunt. It draws nothing on screen and is read with `bsk console`.
-const DOCX_DIAG = { renders: 0, selects: 0, zooms: 0, measures: 0, focusin: 0, zoom: 1, sheetW: 0, sheetH: 0 };
-
 function createWordEditorBody(React, options) {
   const { useCallback, useEffect, useRef, useState } = React;
   const h = React.createElement;
@@ -3265,11 +3261,6 @@ function createWordEditorBody(React, options) {
     const [zoom, setZoom] = useState(1);
     const [sheetSize, setSheetSize] = useState({ width: 0, height: 0 });
     const [caret, setCaret] = useState(undefined);
-    // TEMP-DIAG (remove before release).
-    DOCX_DIAG.renders += 1;
-    DOCX_DIAG.zoom = zoom;
-    DOCX_DIAG.sheetW = sheetSize.width;
-    DOCX_DIAG.sheetH = sheetSize.height;
     // The colour palette is a popover instead of eight inline swatches: the row of
     // swatches ate a third of the toolbar and made it wrap (user 2026-11-27, comparing
     // against SuperDoc's toolbar).
@@ -3340,22 +3331,6 @@ function createWordEditorBody(React, options) {
 
     useEffect(() => {
       ensureWordEditorStyles();
-      // TEMP-DIAG (remove before release): one line a second, plus every
-      // focus change. If the counts climb while the pointer sits still, the
-      // panel is re-rendering in a loop; if they stay flat, the flash is
-      // paint, not React.
-      const timer = setInterval(() => {
-        console.log('[dvw-diag]', JSON.stringify(DOCX_DIAG));
-      }, 1000);
-      const onFocusIn = event => {
-        DOCX_DIAG.focusin += 1;
-        console.log('[dvw-diag] focusin', DOCX_DIAG.renders, event.target && event.target.className);
-      };
-      document.addEventListener('focusin', onFocusIn, true);
-      return () => {
-        clearInterval(timer);
-        document.removeEventListener('focusin', onFocusIn, true);
-      };
     }, []);
 
     // Open the package whenever a new buffer arrives. A reload of the same file
@@ -3448,7 +3423,6 @@ function createWordEditorBody(React, options) {
       const node = sheet.current;
       if (node === null) return undefined;
       const measure = () => {
-        DOCX_DIAG.measures += 1;
         const width = node.offsetWidth;
         const height = node.offsetHeight;
         setSheetSize(current => current.width === width && current.height === height
@@ -3475,8 +3449,6 @@ function createWordEditorBody(React, options) {
       const apply = next => {
         if (next === applied) return;
         applied = next;
-        DOCX_DIAG.zooms += 1;
-        DOCX_DIAG.zoom = next;
         setZoom(next);
       };
       if (!fitWidth) { apply(1); return undefined; }
@@ -3674,7 +3646,6 @@ function createWordEditorBody(React, options) {
         const node = scroll.current;
         if (node === null) return undefined;
         const selection = window.getSelection();
-        DOCX_DIAG.selects += 1;
         if (selection === null || selection.rangeCount === 0) { caretRef.current = undefined; setCaret(undefined); return undefined; }
         const range = selection.getRangeAt(0);
         let element = range.startContainer;
@@ -4502,8 +4473,9 @@ function installWordEditor(ctx, require) {
       return ctx?.get?.('sessions') || ctx?.sessions;
     } catch { return undefined; }
   };
-  // TEMPORARY page-load probe: install the stylesheet and measure the layout
-  // zoom mechanism even when no panel is open, so a fresh tab always reports.
+  // Install the stylesheet once per page, before any panel opens, so the first
+  // paint of a document is never unstyled. Best-effort: a host without a document
+  // still gets the editor, just with a late stylesheet.
   try { ensureWordEditorStyles(); } catch { /* the stylesheet is best-effort */ }
   ctx.inject(['slots', 'documentPreviews'], scoped => {
     if (!scoped.slots || typeof scoped.slots.register !== 'function') return;

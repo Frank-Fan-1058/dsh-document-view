@@ -411,6 +411,11 @@ console.log('== word panel layout ==');
   // The diagnostics that found the 2026-11-29 fit bug were temporary; a leftover
   // call site would throw on panel mount and be swallowed by a try/catch.
   check('no leftover diagnostics helper is called', !client.includes('diagReport') && !client.includes('probeLayoutZoom'));
+  // Two rounds of instruments lived in the client while the flicker was hunted
+  // (2026-11-29): a console logger, then an on-page readout. Neither may ship.
+  check('no temporary instrument is left in the client',
+    !client.includes('DOCX_DIAG') && !client.includes('[dvw-diag]')
+    && !client.includes('dvw-diag-readout') && !client.includes('TEMP-DIAG'));
   // A cell's editable block has to fill the cell, otherwise clicking the cell
   // misses the paragraph and no caret appears (bug reported 2026-11-29).
   check('a table cell is clickable everywhere, not just on its text',
