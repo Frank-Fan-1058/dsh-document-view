@@ -343,6 +343,7 @@ console.log('== word page view ==');
     useRef: value => ({ current: value }),
     useEffect: () => {},
     useCallback: fn => fn,
+    useMemo: (compute) => compute(),
   };
   const WordBody = createWordEditorBody(fakeReact);
   const bytesProp = { kind: 'bytes', data: new Uint8Array([0x50, 0x4b, 0x03, 0x04]) };
@@ -416,6 +417,15 @@ console.log('== word panel layout ==');
   check('no temporary instrument is left in the client',
     !client.includes('DOCX_DIAG') && !client.includes('[dvw-diag]')
     && !client.includes('dvw-diag-readout') && !client.includes('TEMP-DIAG'));
+  // Measured 2026-11-30 in a real browser: `parseFileTarget` was called on every
+  // render, the load effect depended on that fresh object, bumped `loadId`, and
+  // every paragraph key contains `loadId` — 261,600 paragraph remounts in 1.5 s
+  // while idle. A browser run after the fix shows zero remounts and a caret that
+  // stays in a table cell. Both halves are pinned here.
+  check('the panel target is memoised, so the load effect cannot re-fire every render',
+    client.includes('useMemo(() => parseFileTarget(') && !client.includes('const target = parseFileTarget('));
+  check('a buffer that is already on screen is not parsed again',
+    client.includes('base.current.bytes === bytes'));
   // A cell's editable block has to fill the cell, otherwise clicking the cell
   // misses the paragraph and no caret appears (bug reported 2026-11-29).
   check('a table cell is clickable everywhere, not just on its text',

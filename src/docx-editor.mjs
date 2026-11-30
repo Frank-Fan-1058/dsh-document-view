@@ -621,7 +621,7 @@ function readSegments(node, previous) {
  * @returns the component registered under {@link DOCX_EDITOR_ID}.
  */
 export function createWordEditorBody(React, options) {
-  const { useCallback, useEffect, useRef, useState } = React;
+  const { useCallback, useEffect, useMemo, useRef, useState } = React;
   const h = React.createElement;
   // Supplied by `installWordEditor`: the sessions service, used only when the
   // reader submits annotations to the conversation. Optional, inject-free.
@@ -629,7 +629,15 @@ export function createWordEditorBody(React, options) {
 
   return function WordEditorBody(props) {
     const { content, resourceAddress } = props;
-    const target = parseFileTarget(resourceAddress);
+    // Memoised: parseFileTarget returns a fresh object, and the load effect
+    // below depends on it. Without the memo that object is a new identity on
+    // every render, so the effect re-ran after every render, bumped `loadId`,
+    // which changes every paragraph key and remounts the whole document — a
+    // self-feeding loop (measured 2026-11-30 in a real browser: 261,600
+    // paragraph remounts in 1.5 s while idle). That loop is the “闪动”, and it
+    // is why a caret could not stay in a cell: the node under the pointer was
+    // destroyed dozens of times per second.
+    const target = useMemo(() => parseFileTarget(resourceAddress), [resourceAddress]);
     const path = target ? target.path : '';
     // In the bundled client the host-route reader is defined earlier in the
     // same factory scope; in isolation (tests) it is absent and the recovery
@@ -736,6 +744,10 @@ export function createWordEditorBody(React, options) {
         return undefined;
       }
       if (dirtyRef.current) return undefined;
+      // Same buffer as the one already on screen: nothing new to read. Guards
+      // against a host that hands over an equal-but-not-identical prop on every
+      // render, which would otherwise re-parse and remount the document.
+      if (base.current !== undefined && base.current.bytes === bytes) return undefined;
       let cancelled = false;
       // One self-recovery attempt: when the pushed bytes cannot be parsed (the
       // file was rewritten badly while the panel was open), fetch the disk

@@ -161,7 +161,7 @@ export async function loadMilkdown() {
  * @returns the component registered under {@link MARKDOWN_EDITOR_ID}.
  */
 export function createMarkdownEditorBody(React) {
-  const { useCallback, useEffect, useRef, useState } = React;
+  const { useCallback, useEffect, useMemo, useRef, useState } = React;
   const h = React.createElement;
 
   const shell = { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, font: 'inherit' };
@@ -183,7 +183,7 @@ export function createMarkdownEditorBody(React) {
 
   return function MarkdownEditorBody(props) {
     const { content, resourceAddress } = props;
-    const target = parseFileTarget(resourceAddress);
+    const target = useMemo(() => parseFileTarget(resourceAddress), [resourceAddress]);
     const bytes = content && content.kind === 'bytes' ? content.data : undefined;
     const oversized = bytes !== undefined && bytes.length > MARKDOWN_MAX_BYTES;
     const decoded = bytes !== undefined && !oversized ? decodeMarkdown(bytes) : undefined;
