@@ -4079,6 +4079,56 @@ function createWordEditorBody(React, options) {
       };
     };
 
+    // Keep the caret where the user put it. A panel re-render right after a
+    // click can drop focus to <body>: the caret flashed and then typing went
+    // nowhere (user 2026-11-30 「光标可以点击进表格内的文字，但是闪一下就没了，也没法打字
+    // 编辑」). Only a drop to nothing is repaired — clicking a control sets
+    // `relatedTarget`, and that is respected — and the repair is capped at two
+    // per half second so it can never ping-pong. The footer message says what
+    // happened, which is the only channel we can read back from the user's app.
+    const keeper = useRef({ in: 0, out: 0, rm: 0 });
+    useEffect(() => {
+      const shell = root.current;
+      if (shell === null) return undefined;
+      let restores = [];
+      const onIn = () => { keeper.current.in += 1; };
+      const onOut = event => {
+        keeper.current.out += 1;
+        if (event.relatedTarget !== null && event.relatedTarget !== undefined) return;
+        const left = event.target;
+        if (left === null || typeof left.closest !== 'function') return;
+        if (left.closest('.dvw-p[data-dvw-index]') === null) return;
+        const info = caretRef.current;
+        if (info === undefined) return;
+        const now = Date.now();
+        restores = restores.filter(time => now - time < 500);
+        if (restores.length >= 2) return;
+        restores.push(now);
+        window.setTimeout(() => {
+          const active = document.activeElement;
+          if (active !== null && active !== shell && shell.contains(active)) return;
+          const host = shell.querySelector('.dvw-p[data-dvw-index="' + info.index + '"]');
+          if (host === null || host.isContentEditable !== true) return;
+          host.focus();
+          placeCaret(host, info.start, info.end);
+          setMessage('已把光标放回第 ' + (info.index + 1) + ' 段（in' + keeper.current.in
+            + ' out' + keeper.current.out + ' rm' + keeper.current.rm + '）');
+        }, 0);
+      };
+      const observer = typeof MutationObserver === 'function'
+        ? new MutationObserver(list => {
+          for (const record of list) keeper.current.rm += record.removedNodes.length;
+        })
+        : null;
+      shell.addEventListener('focusin', onIn, true);
+      shell.addEventListener('focusout', onOut, true);
+      if (observer !== null) observer.observe(shell, { childList: true, subtree: true });
+      return () => {
+        if (observer !== null) observer.disconnect();
+        shell.removeEventListener('focusin', onIn, true);
+        shell.removeEventListener('focusout', onOut, true);
+      };
+    }, []);
     if (oversized) {
       return h('div', { className: 'dvw-banner' },
         '文件超过 ' + Math.round(DOCX_MAX_BYTES / 1024 / 1024) + ' MB，编辑器未打开；文档视图仍可只读预览。');
