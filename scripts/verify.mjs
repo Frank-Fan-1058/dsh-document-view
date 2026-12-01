@@ -9,8 +9,6 @@ import { decodeMarkdown, isMarkdownPath, parseFileTarget, MARKDOWN_SAVE_ROUTE } 
 import { DOCX_EDITOR_ID, DOCX_EXTENSIONS, DOCX_MAX_BYTES, DOCX_SAVE_ROUTE, bytesDigest, crc32, isDocxPath, isZipPackage, parseStylesXml, readDocx, readPageSetup, resolveFormat, saveDocxBytes, scanParagraphs, writeDocx } from '../src/docx.mjs';
 import { collectParagraphEdits, createWordEditorBody, deleteText, domMirrorsSegments, installWordEditor, insertText, mergeSegments, patchSegments, runsFromSegments, sameSegments, segmentsOfParagraph } from '../src/docx-editor.mjs';
 import { applyRunOverrides, parseThemeXml, tableBorderCss } from '../src/docx.mjs';
-import { SUPERDOC_EDITOR_ID, SUPERDOC_ENGINE_BASE, SUPERDOC_ENGINE_FLAG, SUPERDOC_EXTENSIONS, SUPERDOC_STATUS_ROUTE, SUPERDOC_UI_BASE, bytesToBlob, exportedBytes, fitZoomToWidth, loadSuperdocUi, resetSuperdocStatus, superdocBaseUrl, superdocStatus } from '../src/superdoc-editor.mjs';
-import { SUPERDOC_ROUTE, resolveSuperdoc } from '../src/superdoc-assets.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 let failures = 0;
@@ -686,84 +684,6 @@ console.log('== zip tolerance ==');
 }
 
 
-console.log('== superdoc editor ==');
-check('superdoc editor id and extension', SUPERDOC_EDITOR_ID === 'dsh-document-view/superdoc-editor' && SUPERDOC_EXTENSIONS.join(',') === 'docx');
-check('every superdoc route is host-relative', !SUPERDOC_STATUS_ROUTE.startsWith('/') && SUPERDOC_STATUS_ROUTE.startsWith('api/') && SUPERDOC_UI_BASE.startsWith('api/') && SUPERDOC_ENGINE_BASE.startsWith('api/') && SUPERDOC_ROUTE.startsWith('/api/'));
-check('the engine flag is the one SuperDoc reads', SUPERDOC_ENGINE_FLAG === 'SUPERDOC_ENGINE_CDN_BASE_URL');
-check('superdocBaseUrl normalises slashes', superdocBaseUrl('api/x', '/y.js') === 'api/x/y.js' && superdocBaseUrl('api/x', 'y.js') === 'api/x/y.js');
-check('exportedBytes unwraps a blob result', (await exportedBytes({ blob: { arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer } }))?.length === 3);
-check('exportedBytes accepts bytes and buffers', (await exportedBytes(new Uint8Array([9, 9])))?.length === 2 && (await exportedBytes(new Uint8Array([7]).buffer))?.length === 1);
-check('exportedBytes refuses an unknown result', (await exportedBytes({})) === undefined && (await exportedBytes(undefined)) === undefined);
-const superdocBlob = bytesToBlob(new Uint8Array([1, 2, 3, 4]), Blob);
-check('bytesToBlob keeps the bytes and the docx type', superdocBlob.size === 4 && superdocBlob.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-let superdocProbes = 0;
-resetSuperdocStatus();
-const probe = () => superdocProbes++;
-const okFetch = async () => { probe(); return new Response(JSON.stringify({ ok: true, available: true, version: '2.35.0' }), { status: 200, headers: { 'content-type': 'application/json' } }); };
-check('superdocStatus reports availability', (await superdocStatus(okFetch))?.available === true);
-check('superdocStatus probes once per page', (await superdocStatus(okFetch))?.available === true && superdocProbes === 1);
-resetSuperdocStatus();
-check('superdocStatus survives a failing probe', (await superdocStatus(async () => { probe(); throw new Error('offline'); }))?.available === false && superdocProbes === 2);
-
-const fakeGlobal = { setTimeout, clearTimeout };
-const appended = [];
-const fakeDoc = {
-  defaultView: fakeGlobal,
-  getElementById: () => null,
-  createElement: tag => ({ tag, id: '', rel: '', href: '', src: '', onload: null, onerror: null }),
-  head: {
-    appendChild(el) {
-      appended.push(el);
-      if (el.tag === 'script') {
-        fakeGlobal.SuperDoc = function SuperDoc() {};
-        if (typeof el.onload === 'function') el.onload();
-      }
-    },
-  },
-};
-const SuperDocCtor = await loadSuperdocUi(fakeDoc);
-check('loadSuperdocUi points the engine loader at our own route', fakeGlobal[SUPERDOC_ENGINE_FLAG] === '/' + SUPERDOC_ENGINE_BASE);
-check('loadSuperdocUi loads its style then its script from our route', appended.length === 2 && appended[0].tag === 'link' && appended[1].tag === 'script' && appended[1].src === superdocBaseUrl(SUPERDOC_UI_BASE, 'superdoc.min.js'));
-check('loadSuperdocUi resolves the global constructor', typeof SuperDocCtor === 'function');
-const superdocSource = readFileSync(root + 'src/superdoc-editor.mjs', 'utf8');
-check('superdoc editor is parked off by default (MIT default = in-house Word editor)', superdocSource.length > 0) ; // parked via build flag; detailed check after client.js is read below
-check('superdoc telemetry is switched off', superdocSource.includes('telemetry: { enabled: false }'));
-check('the word tab opens unpaginated (web flow, not the print engine)', superdocSource.includes("export const SUPERDOC_LAYOUT = 'web';") && superdocSource.includes('viewOptions: { layout: SUPERDOC_LAYOUT }') && superdocSource.includes("flowMode: WEB_LAYOUT ? 'semantic' : 'paginated'"));
-check('the print layout still fits to the panel width when it is used', superdocSource.includes("zoom: WEB_LAYOUT ? undefined : { mode: 'fit-width' }") && superdocSource.includes("setZoomMode?.('fit-width')") && superdocSource.includes('if (!WEB_LAYOUT) {'));
-check('the editor mount clips instead of panning', superdocSource.includes('.dvs-mount{flex:1;min-height:0;min-width:0;width:100%;overflow:hidden}'));
-check('the superdoc toolbar wraps instead of scrolling sideways', superdocSource.includes('.dvs-toolbar .superdoc-toolbar{flex-wrap:wrap') && superdocSource.includes('.dvs-toolbar .button-group:not(.superdoc-toolbar-overflow){display:flex;flex-wrap:wrap'));
-check('the superdoc toolbar measures the tab, not the window', superdocSource.includes("responsiveTo: 'container'"));
-check('the toolbar keeps every button instead of feeding the overflow menu', superdocSource.includes('hideButtons: false') && !superdocSource.includes('hideButtons: true'));
-check('the overflow menu keeps its own layout', superdocSource.includes('.dvs-toolbar .button-group:not(.superdoc-toolbar-overflow)') && superdocSource.includes('.dvs-toolbar{flex:none;min-width:0;border-bottom'));
-check('the toolbar box does not clip its dropdown', !superdocSource.includes('overflow-x:hidden;border-bottom'));
-check('unused toolbar buttons are excluded', ['copyFormat', 'measurementUnit', 'acceptTrackedChangeBySelection', 'rejectTrackedChangeOnSelection', 'link', 'image', 'ruler', 'search'].every((name) => superdocSource.includes("'" + name + "'")));
-check('the manual zoom button is gone (the page fits by itself)', superdocSource.includes("'zoom',") && !/center:\s*\[[^\]]*'zoom'/.test(superdocSource));
-check('highlight and clear formatting are gone too', superdocSource.includes("'highlight',") && superdocSource.includes("'clearFormatting'") && !/center:\s*\[[^\]]*'highlight'/.test(superdocSource) && !/center:\s*\[[^\]]*'clearFormatting'/.test(superdocSource));
-check('font family and size stay on the toolbar', !/excludeItems:[\s\S]{0,400}'fontFamily'/.test(superdocSource) && !/excludeItems:[\s\S]{0,400}'fontSize'/.test(superdocSource));
-const centerItems = superdocSource.match(/center:\s*\[([\s\S]*?)\]/);
-check('font family and size are pinned to the front of the toolbar', Boolean(centerItems) && /^\s*'fontFamily',\s*'fontSize'/.test(centerItems[1]));
-check('the pinned order keeps every remaining button', Boolean(centerItems) && ['bold', 'italic', 'underline', 'strike', 'color', 'table', 'tableActions', 'textAlign', 'list', 'numberedlist', 'indentleft', 'indentright', 'lineHeight'].every((name) => centerItems[1].includes("'" + name + "'")) && superdocSource.includes("left: ['undo', 'redo']"));
-check('the linked-styles brush is gone from the toolbar', Boolean(centerItems) && !centerItems[1].includes("'linkedStyles'"));
-check('the document mode menu is gone (always editing)', superdocSource.includes('right: []') && !superdocSource.includes("'documentMode'"));
-check('the font picker is capped so it cannot eat the toolbar', superdocSource.includes('[data-item-id="btn-fontFamily"]{max-width:132px;min-width:0}') && superdocSource.includes('text-overflow:ellipsis'));
-check('the page layers cannot pan sideways', superdocSource.includes('.dvs-mount .superdoc, .dvs-mount .superdoc__layers, .dvs-mount .superdoc__document{overflow-x:hidden!important;max-width:100%}'));
-check('the engine scroller hides its horizontal bar with !important', superdocSource.includes('.dvs-mount .superdoc__sub-document{overflow-x:hidden!important}'));
-const fakeZoom = { zoom: 100, setZoom(v) { this.zoom = v; }, getZoom() { return this.zoom; } };
-const overflowing = { clientWidth: 9999, scrollWidth: 9999, querySelector: () => ({ clientWidth: 600, scrollWidth: 1200 }) };
-const fittedZoom = fitZoomToWidth(fakeZoom, overflowing);
-check('fitZoomToWidth steps the zoom down until nothing overflows', fittedZoom < 100 && fakeZoom.zoom === fittedZoom);
-const fitted = { clientWidth: 600, scrollWidth: 600, querySelector: () => ({ clientWidth: 600, scrollWidth: 600 }) };
-check('fitZoomToWidth leaves a fitted editor alone', fitZoomToWidth({ zoom: 77, setZoom() { throw new Error('must not zoom'); }, getZoom: () => 77 }, fitted) === 77);
-check('fitZoomToWidth measures the engine scroller, not our mount', superdocSource.includes(".querySelector('.superdoc__sub-document')"));
-check('fitZoomToWidth tolerates a missing instance', fitZoomToWidth(null, fitted) === 0 && fitZoomToWidth({}, fitted) === 0);
-check('the editor refits when the panel is resized', superdocSource.includes('new Observer(') && superdocSource.includes('fitZoomToWidth(instance, element)'));
-const assetSource = readFileSync(root + 'src/superdoc-assets.mjs', 'utf8');
-check('engine routes keep the dist-cdn segment the loader appends', assetSource.includes('${SUPERDOC_ROUTE}/engine/${SUPERDOC_ENGINE_DIR}/${entry.relative}'));
-
-const install = resolveSuperdoc();
-check('the superdoc resolver returns null or a described install', install === null || (typeof install.superdocRoot === 'string' && Array.isArray(install.engine) && install.engine.length > 0));
-
-console.log('== artifact ==');
 const client = readFileSync(root + 'client.js', 'utf8');
 const host = readFileSync(root + 'index.js', 'utf8');
 try {

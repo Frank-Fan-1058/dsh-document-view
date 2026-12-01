@@ -65,10 +65,10 @@ const COLOR_CHOICES = ['#c00000', '#e36c0a', '#808000', '#008000', '#1f6feb', '#
 const SIZE_CHOICES = ['', 9, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36];
 
 /**
- * Fonts offered by the toolbar (user 2026-11-29: 「功能栏目的样式、功能」 — SuperDoc
- * opens with a font dropdown next to the size dropdown, and a Word file that has
- * no font picker cannot even reproduce its own headings). The names are written
- * straight into `w:rFonts`, so they are the names Word itself uses.
+ * Fonts offered by the toolbar (user 2026-11-29: 「功能栏目的样式、功能」 — a Word
+ * file with no font picker cannot reproduce its own headings, and font and size
+ * are the two things a reader reaches for first). The names are written straight
+ * into `w:rFonts`, so they are the names Word itself uses.
  */
 const FONT_CHOICES = ['宋体', '黑体', '微软雅黑', '楷体', '仿宋', '等线', 'Times New Roman', 'Arial', 'Calibri', 'Cambria'];
 
@@ -109,9 +109,9 @@ function ensureWordEditorStyles() {
     '.dvw-btn.is-mark.is-italic { font-style:italic; }',
     '.dvw-btn.is-mark.is-underline { text-decoration:underline; }',
     '.dvw-btn.is-mark.is-strike { text-decoration:line-through; }',
-    // Font and size sit side by side as the two compact dropdowns SuperDoc opens
-    // with; both keep the panel's own chrome (transparent until hovered) so the
-    // row reads as one strip instead of a pile of controls.
+    // Font and size sit side by side as two compact dropdowns; both keep the
+    // panel's own chrome (transparent until hovered) so the row reads as one
+    // strip instead of a pile of controls.
     '.dvw-font, .dvw-size { height:24px; padding:0 4px; font:inherit; font-size:12px; border-radius:5px;',
     ' color:inherit; border:1px solid transparent; background:transparent; cursor:pointer; }',
     '.dvw-font { width:104px; }',
@@ -122,7 +122,7 @@ function ensureWordEditorStyles() {
     ' font-weight:600; text-align:center; box-shadow:inset 0 -3px 0 #00000024; }',
     // Colour is one button showing the current colour that opens a small panel: the
     // row of eight inline swatches ate a third of the toolbar and forced it to wrap
-    // (user 2026-11-27, comparing against SuperDoc's toolbar).
+    // (user 2026-11-27, asked for a compact single-row toolbar).
     '.dvw-pop { position:relative; display:inline-flex; }',
     '.dvw-color-letter { font-weight:700; line-height:1; border-bottom:3px solid #000; padding-bottom:1px; }',
     '.dvw-panel { position:absolute; top:26px; left:0; z-index:20; display:flex; flex-wrap:wrap; gap:4px;',
@@ -665,7 +665,7 @@ export function createWordEditorBody(React, options) {
     const [caret, setCaret] = useState(undefined);
     // The colour palette is a popover instead of eight inline swatches: the row of
     // swatches ate a third of the toolbar and made it wrap (user 2026-11-27, comparing
-    // against SuperDoc's toolbar).
+    // one compact row).
     const [palette, setPalette] = useState(false);
     // Highlight opens the same kind of popover as the colour button; the two are
     // mutually exclusive so only one panel is ever on screen.

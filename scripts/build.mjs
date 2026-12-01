@@ -12,7 +12,6 @@ const annotations = strip('src/annotations.mjs');
 const editor = strip('src/editor.mjs');
 const docx = strip('src/docx.mjs');
 const docxEditor = strip('src/docx-editor.mjs');
-const superdocEditor = strip('src/superdoc-editor.mjs');
 const browser = strip('src/collaboration.mjs');
 
 const client = `// Independent document collaboration client; no UI patch bundle included.
@@ -24,7 +23,6 @@ ${annotations}
 ${editor}
 ${docx}
 ${docxEditor}
-${superdocEditor}
 ${browser}
     // Fail-safe activation: a future DSH release may change the module
     // loader or host contract. Never let an unexpected error inside this
@@ -39,18 +37,6 @@ ${browser}
         installMarkdownEditor(ctx, require);
       } catch (error) {
         console.warn('[dsh-document-view] markdown editor disabled safely after activation error:', error);
-      }
-      if (globalThis.__dshDocumentViewSuperdoc === true) {
-        // Parked again by default (2026-11-30, user asked to go back to the
-        // hand-written Word editor: 「再帮我看看之前自研的底座，能不能在上面改」).
-        // SuperDoc stays available — set globalThis.__dshDocumentViewSuperdoc to
-        // true to register it — and the built-in editor is what a document opens
-        // with. It only ever registers when the host can resolve a local install.
-        try {
-          installSuperdocEditor(ctx, require);
-        } catch (error) {
-          console.warn('[dsh-document-view] superdoc editor disabled safely after activation error:', error);
-        }
       }
       try {
         installWordEditor(ctx, require);

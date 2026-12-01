@@ -140,10 +140,6 @@ PDF、Word、Excel、PPT 与**本地 HTML 文件**的渲染、转换与预览，
 
 `.docx` 打开成**页面视图**：按文档自己的纸张尺寸与样式表排版，文字就在页面上改，改完按 **Ctrl/Cmd+S**（或点「保存」）写回磁盘。
 
-> SuperDoc 接入已封存：`.docx` 一律用下面的自带页面视图打开（第 9 条保留为历史记录，默认不生效）。
-
-> SuperDoc 接入已封存：`.docx` 一律用下面的自带页面视图打开（第 9 条保留为历史记录，默认不生效）。
-
 - **像文档，不是表单**：纸张与页边距取自文档的 `sectPr`，字号、字重、颜色、对齐、缩进、段距、高亮取自文档自己的 `styles.xml` 加段落自身的直接格式；表格还原成表格；遇显式分页符切成多页。页面默认按面板宽度缩放，点缩放按钮可切回 100%。
 - **文字格式可以直接改**：选中文字后用工具条的加粗、斜体、下划线、删除线、字号、颜色、高亮与「清格式」（快捷键 **Ctrl/Cmd+B / I / U**）。这些属性写进该段每个 run 自己的 `w:rPr`，Word 原先写的其它字符属性（字体、语言、字距等）原样保留。
 - **这是一层近似排版**：它只保证与文档一致的字体、字号、段距、缩进、对齐与表格结构；不重排分页、不重算换行与分栏。看真实分页仍请用渲染预览。
@@ -159,37 +155,11 @@ PDF、Word、Excel、PPT 与**本地 HTML 文件**的渲染、转换与预览，
 
 具体依赖宿主哪些服务，见 [兼容性说明](docs/COMPATIBILITY.md)。
 
-### 9. 用 SuperDoc 编辑 Word（可选，需本机安装）
-
-装上 `superdoc` 后，`.docx` 的默认视图就是 SuperDoc 的编辑器：真的像 Word 一样的工具条（样式、字体、表格、批注、修订、查找替换），排版保真度远高于第 8 条的近似页面视图。
-
-```sh
-pnpm add superdoc    # 在 DSH 的 profile 目录里执行；装完重启 DSH
-```
-
-- **不装也能用**：没装 `superdoc` 时插件会说明怎么装，并继续使用第 8 条自带页面视图与内置渲染预览，不会报错。
-- **引擎不随本插件分发**：`superdoc` 的编辑器是 MIT；它真正干活的排版引擎 `@superdoc/docx-engine` 是**专有商业软件**，其许可禁止我们再分发，所以本插件只在运行时从你本机已安装的 `node_modules` 里读取，不打包、不镜像、不转售。
-- **本插件按 MIT 发布**（1.2.4 曾短暂改为 AGPL，2026-11-28 起改回；SuperDoc 支持已封存，见下）。
-- **商用注意**：正式商业使用 SuperDoc 可能需与其签约（价格见其官网）；引擎条款见依赖内的 `DOCX-ENGINE-LICENSE.md`。
-
-### 9. 用 SuperDoc 编辑 Word（可选，需本机安装）
-
-装上 `superdoc` 后，`.docx` 的默认视图就是 SuperDoc 的编辑器：真的像 Word 一样的工具条（样式、字体、表格、批注、修订、查找替换），排版保真度远高于第 8 条的近似页面视图。
-
-```sh
-pnpm add superdoc    # 在 DSH 的 profile 目录里执行；装完重启 DSH
-```
-
-- **不装也能用**：没装 `superdoc` 时插件会说明怎么装，并继续使用第 8 条自带页面视图与内置渲染预览，不会报错。
-- **引擎不随本插件分发**：`superdoc` 的编辑器是 MIT；它真正干活的排版引擎 `@superdoc/docx-engine` 是**专有商业软件**，其许可禁止我们再分发，所以本插件只在运行时从你本机已安装的 `node_modules` 里读取，不打包、不镜像、不转售。
-- **本插件按 MIT 发布**（1.2.4 曾短暂改为 AGPL，2026-11-28 起改回；SuperDoc 支持已封存，见下）。
-- **商用注意**：正式商业使用 SuperDoc 可能需与其签约（价格见其官网）；引擎条款见依赖内的 `DOCX-ENGINE-LICENSE.md`。
-
 ## 隐私与安全
 
 插件会接触你的工作界面，所以这一点值得单独说清楚 —— 以下每条都能从源码核对：
 
-- **没有对外请求**：包内没有任何 `http(s)://` 地址，也没有 `XMLHttpRequest`、`WebSocket`。所有请求都是同源相对路径：读你刚打开的那个 HTML 文件（走宿主自己的 `dsh-resource://` 本地协议）、把你的保存 POST 到本插件自己的宿主路由（`/api` 下，一处传 Markdown 文本，一处传 Word 文件的原始字节）、以及打开 Word 时的一条 SuperDoc 可用性探测与从**你本机已安装的** `superdoc` 目录读取的静态资源（`/api/dsh-document-view/superdoc/*`，只读）。SuperDoc 自带遥测默认开启并会上报，本插件在构造时显式关掉了它（`telemetry: { enabled: false }`）。
+- **没有对外请求**：包内没有任何 `http(s)://` 地址，也没有 `XMLHttpRequest`、`WebSocket`。所有请求都是同源相对路径：读你刚打开的那个 HTML 文件（走宿主自己的 `dsh-resource://` 本地协议）、把你的保存 POST 到本插件自己的宿主路由（`/api` 下，一处传 Markdown 文本，一处传 Word 文件的原始字节）；Markdown 编辑器则从本插件自己的 `assets/` 目录取那两个资源。没有可用性探测，也没有第三方运行时。
 - **只写两类文件，且只在你按下保存时**：宿主半部能写的就是会话工作区里的 `.md` / `.markdown` 与 `.docx`（你在编辑器里点保存时）——Word 只替换正文 XML 部件，其余字节原样不动。批注仍然只读取页面文字层里的选中文字，不打开、不修改其他文件。
 - **零凭据**：包内不含 API Key、Token、密码、Cookie 或任何密钥；没有 `.env`、没有配置文件。
 - **只存两类本地数据**：`dsh.document-view.v1` 保存「自动进入开关 + 每个会话的分栏比例」；`dsh.document-view.annotations.v2/` 下每条批注一个键（文件路径、页码、选中文字、意见与状态），多个窗口同时打开时互不覆盖；两者都只在浏览器 `localStorage`，不上传、不写回文件。
@@ -202,11 +172,8 @@ pnpm add superdoc    # 在 DSH 的 profile 目录里执行；装完重启 DSH
 - [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness) 桌面版 / Web 版，已在 **v0.2.2-rc.5** 上验证通过。
 - Node.js >= 20 —— **仅从源码重建时需要**；单纯安装使用不需要 Node.js。
 - **Markdown 编辑需要宿主开放可配置的文档预览注册表**（`documentPreviews`）。若某个 DSH 版本没有这个服务，插件会保持内置只读预览、不显示编辑器，其余不受影响。
+- **许可证**：本插件为 **MIT**，自带编辑器、不打包任何第三方引擎；详见 [NOTICE.md](NOTICE.md)。
 - **Word 编辑同样需要 `documentPreviews`，外加保存路由**：宿主不开放 `connection.fetch.register` 时，编辑器不会出现，只读预览照旧。
-- **SuperDoc 视图需要本机装 `superdoc`**（`pnpm add superdoc`，装完重启 DSH）。没装时自动落回自带页面视图与渲染预览；插件不会替你去网上取引擎。
-- **许可证**：本插件为 **MIT**。SuperDoc 接入已封存（默认不加载）；若日后重新启用，其许可另议，详见 [NOTICE.md](NOTICE.md)。
-- **SuperDoc 视图需要本机装 `superdoc`**（`pnpm add superdoc`，装完重启 DSH）。没装时自动落回自带页面视图与渲染预览；插件不会替你去网上取引擎。
-- **许可证**：本插件为 **MIT**。SuperDoc 接入已封存（默认不加载）；若日后重新启用，其许可另议，详见 [NOTICE.md](NOTICE.md)。
 - **已声明宿主要求**：`dsh.engines.dsh = ">=0.2.2-rc.3"`（已验证到 rc.5）——低于该版本 DSH 会拒绝安装并提示 `incompatible-version`，避免装上去白屏。更细的兼容边界见 [兼容性说明](docs/COMPATIBILITY.md)。
 
 > 插件依赖宿主的 DOM 结构与 slot 名称。DSH 升级后若这些内部结构变化，插件会**自动停用并保持页面可用**（不会白屏），随后按 [升级复核清单](docs/COMPATIBILITY.md#升级复核清单) 重验即可。
@@ -248,10 +215,6 @@ node scripts/verify.mjs
 `src/` 是源码，`client.js` 是自包含构建产物（内联全部 CSS，无运行时依赖）。**改了 `src/` 必须重建** `client.js`，不要手改产物。
 
 > `file:` 依赖是实体拷贝：改了源码要删掉 `node_modules/<包名>` 再重装，运行副本才会更新。
-
-**可选：想要「像 Word 一样」的 Word 编辑**，在 DSH 的 profile 目录里执行 `pnpm add superdoc` 后重启 DSH——插件会自动把 `.docx` 的默认视图换成 SuperDoc（见[第 9 条](#9-用-superdoc-编辑-word可选需本机安装)）。不装也不影响其它功能。
-
-**可选：想要「像 Word 一样」的 Word 编辑**，在 DSH 的 profile 目录里执行 `pnpm add superdoc` 后重启 DSH——插件会自动把 `.docx` 的默认视图换成 SuperDoc（见[第 9 条](#9-用-superdoc-编辑-word可选需本机安装)）。不装也不影响其它功能。
 
 ## 使用
 

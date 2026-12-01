@@ -2,8 +2,8 @@
 // WordprocessingML paragraph scan, and a text-only rewrite that leaves every
 // other part of the package byte-identical.
 //
-// The design constraint that keeps this small is the one SuperDoc also relies
-// on: never convert OOXML to HTML and back. We splice `w:t` contents in place,
+// The design constraint that keeps this small: never convert OOXML to HTML and
+// back. We splice `w:t` contents in place,
 // so styles, numbering, tables, images, headers, footnotes and the exact XML
 // Word wrote all survive — a save rewrites one part and copies the rest. What
 // this deliberately cannot do is change layout (that needs a real layout

@@ -11,7 +11,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { installSuperdocAssets } from './src/superdoc-assets.mjs';
 import { installMilkdownAssets } from './src/milkdown-assets.mjs';
 
 export const name = 'dsh-document-view';
@@ -361,14 +360,13 @@ async function handleReadBytes(scope, request) {
  * @param ctx - the host context.
  */
 export function apply(ctx) {
-  // The read-only SuperDoc route surface only needs `connection`; keeping it in
-  // its own injection lets it come up even when a save-related service is absent.
+  // The Milkdown asset routes only need `connection`; keeping them in their own
+  // injection lets them come up even when a save-related service is absent.
   ctx.inject(['connection'], scope => {
     if (typeof scope.connection?.fetch?.register !== 'function') {
-      console.warn('[dsh-document-view] connection.fetch unavailable; the SuperDoc editor will not load. See docs/COMPATIBILITY.md');
+      console.warn('[dsh-document-view] connection.fetch unavailable; the markdown editor assets will not load. See docs/COMPATIBILITY.md');
       return;
     }
-    scope.effect(() => installSuperdocAssets(scope, { logger: console }), 'dsh-document-view: superdoc assets');
     scope.effect(() => installMilkdownAssets(scope, { logger: console }), 'dsh-document-view: milkdown assets');
   });
 

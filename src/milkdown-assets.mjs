@@ -1,7 +1,6 @@
 // Host half of the Milkdown (Crepe) Markdown editor.
 //
-// Unlike the SuperDoc integration, the Milkdown bundle is built into this
-// plugin's own `assets/` directory (MIT-licensed, see NOTICE.md), so there is
+// The Milkdown bundle is built into this plugin's own `assets/` directory (MIT-licensed, see NOTICE.md), so there is
 // nothing to resolve from the user's node_modules: the routes below simply
 // serve those two files from the plugin directory. Keeping the bundle out of
 // `client.js` keeps the always-loaded client small; the editor only fetches
@@ -75,7 +74,7 @@ export function installMilkdownAssets(scope, { from, logger } = {}) {
       scope.connection.fetch.register({
         path: route,
         methods: ['GET', 'HEAD'],
-        // Bodyless GET/HEAD must be buffered (same reason as superdoc-assets).
+        // Bodyless GET/HEAD must be buffered.
         requestBody: 'buffered',
         fetch: request => handler(request)
       })

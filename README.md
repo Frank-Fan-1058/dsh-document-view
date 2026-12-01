@@ -140,8 +140,6 @@ A `.md` file opens in an editor tab instead of the read-only text preview. Edit,
 
 A `.docx` opens as a **page**: laid out on the document's own paper size and style table, with the text edited in place. **Ctrl/Cmd+S** (or **Save**) writes the file back.
 
-> **With `superdoc` installed, `.docx` opens in SuperDoc instead** — a more Word-like editor, see section 9. The page view below stays available through the tab's viewer switcher.
-
 - **Looks like the document, not like a form** — paper size and margins come from the package's `sectPr`; size, weight, colour, alignment, indents, spacing and highlighting come from its own `styles.xml` plus each paragraph's direct formatting. Tables are rebuilt as tables, and explicit page breaks split the sheet. The page scales to the panel width by default; the zoom button returns it to 100%.
 - **Character formatting is editable** — select text and use the toolbar for bold, italic, underline, strikethrough, size, colour, highlight and **clear formatting** (**Ctrl/Cmd+B / I / U**). Each property is written into that run's own `w:rPr`, so everything else Word declared there (font, language, spacing) survives untouched.
 - **It is an approximation** — it matches the document's font, size, spacing, indents, alignment and table structure; it does not reflow pages or recompute line breaking and columns. For the real pagination, use the rendered preview.
@@ -157,24 +155,11 @@ A `.docx` opens as a **page**: laid out on the document's own paper size and sty
 
 The exact host services this depends on are listed in the [compatibility notes](docs/COMPATIBILITY.md).
 
-### 9. Edit Word with SuperDoc (optional, install locally)
-
-With `superdoc` installed, `.docx` opens in SuperDoc's editor by default: a real Word-like toolbar (styles, fonts, tables, comments, track changes, find and replace) with far higher layout fidelity than the approximate page view of section 8.
-
-```sh
-pnpm add superdoc    # run inside the DSH profile directory, then restart DSH
-```
-
-- **Works without it** — when `superdoc` is missing the plugin explains how to install it and keeps using the section-8 page view and the built-in rendered preview. Nothing breaks.
-- **The engine is not redistributed here** — SuperDoc's editor is MIT, but the engine that does the real work, `@superdoc/docx-engine`, is proprietary commercial software whose licence forbids us to redistribute it. The plugin therefore only reads it at runtime from the `node_modules` already on your machine: no bundling, no mirroring, no resale.
-- **This plugin ships under MIT** (it briefly moved to AGPL; reverted 2026-11-28. SuperDoc support is parked — see below).
-- **Commercial use** — production business use of SuperDoc may require an agreement with SuperDoc (see their pricing page); the engine terms live in `DOCX-ENGINE-LICENSE.md` inside the dependency.
-
 ## Privacy & security
 
 The plugin touches your workspace UI, so every claim below is verifiable from the source:
 
-- **No outbound requests** — the package contains no `http(s)://` address, no `XMLHttpRequest` and no `WebSocket`. Every request is same-origin and relative: reading the HTML file you just opened through the host's own local `dsh-resource://` protocol; POSTing a save to this plugin's own host route under `/api` (Markdown text, or the raw bytes of the Word package); and, when you open a Word file, one availability probe plus the static assets of **the `superdoc` already installed on your machine** (`/api/dsh-document-view/superdoc/*`, read-only). SuperDoc ships with telemetry on by default; this plugin turns it off explicitly (`telemetry: { enabled: false }`).
+- **No outbound requests** — the package contains no `http(s)://` address, no `XMLHttpRequest` and no `WebSocket`. Every request is same-origin and relative: reading the HTML file you just opened through the host's own local `dsh-resource://` protocol; POSTing a save to this plugin's own host route under `/api` (Markdown text, or the raw bytes of the Word package); and, for the Markdown editor, its two bundled assets served from this plugin's own `assets/` directory. There is no availability probe and no third-party runtime.
 - **Exactly two kinds of file write, and only when you ask** — the host half can write `.md` / `.markdown` and `.docx` inside the session workspace, when you press Save in the editor; for Word it replaces only the document XML part and copies every other part byte for byte. Annotations still only read the selected text from the rendered page text layer; no other file is opened or modified.
 - **No credentials** — no API keys, tokens, passwords, cookies, `.env` or config files ship in the package.
 - **Two local stores only** — `dsh.document-view.v1` holds the auto-enter toggle and per-session ratios; `dsh.document-view.annotations.v2/` holds one key per annotation (file path, page, quoted text, request, status), so several windows can add marks without overwriting each other. Both stay in browser `localStorage`; nothing is uploaded or written back to a file.
@@ -188,8 +173,7 @@ See [SECURITY.md](SECURITY.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md
 - Node.js >= 20 — **only for rebuilding from source**; not needed to install or use.
 - **Markdown editing needs the configurable document preview registry** (`documentPreviews`). On a DSH build that does not expose it, the plugin keeps the built-in read-only preview and simply shows no editor; nothing else changes.
 - **Word editing needs that registry plus the save route** — without `connection.fetch.register` no editor appears and the read-only preview stays.
-- **The SuperDoc view needs `superdoc` installed locally** (`pnpm add superdoc`, then restart DSH). Without it the plugin falls back to its own page view and the rendered preview; it never fetches the engine from the network.
-- **Licence** — this plugin is **MIT**. SuperDoc support is parked (not loaded by default); see [NOTICE.md](NOTICE.md).
+- **Licence** — this plugin is **MIT**; it bundles its own editors and no third-party engine. See [NOTICE.md](NOTICE.md).
 - **Host requirement declared**: `dsh.engines.dsh = ">=0.2.2-rc.3"` (verified through rc.5). On older DSH versions the host refuses the install with `incompatible-version` instead of loading a plugin that would blank the page. Granular boundaries are in the [compatibility notes](docs/COMPATIBILITY.md).
 
 > The plugin relies on the host DOM structure and slot names. If a DSH upgrade changes them, the plugin **disables itself safely and the page keeps working** (no white screen). Re-verify with the [upgrade checklist](docs/COMPATIBILITY.md).
@@ -231,8 +215,6 @@ node scripts/verify.mjs
 `src/` is the source; `client.js` is the self-contained build artifact (all CSS inlined, no runtime dependencies). **Rebuild `client.js` after any `src/` change** — do not hand-edit the artifact.
 
 > `file:` dependencies are physical copies: after editing source, remove `node_modules/<package>` and reinstall so the running copy updates.
-
-**Optional: Word-like Word editing** — run `pnpm add superdoc` inside the DSH profile directory and restart DSH; the plugin then makes SuperDoc the default `.docx` view (see [section 9](#9-edit-word-with-superdoc-optional-install-locally)). Skipping this changes nothing else.
 
 ## Usage
 
