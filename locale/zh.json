@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "文档视图",
-    "description": "给 DeepSeek Harness 加一个分栏文档视图：文档居中、对话在右。在 Word / PDF / PPT 里划删除线或写批注，汇总后一键交给右侧 AI；AI 改完文件，被改的文字自动标绿。Markdown 与 Word 可就地改文字并写回磁盘（Word 是页面视图，支持字体、字号、颜色、高亮、撤销重做，改完 Ctrl+S 保存）。另有拖动分隔线、三种布局预设、窄窗口单栏切换，开关与比例按会话保存。不打包任何 Office 引擎，不含凭据，编辑时不联网。已在 DSH 0.2.2-rc.5 上验证。",
+    "description": "给 DeepSeek Harness 加一个分栏文档视图：文档居中、对话在右。在 Word / PDF / PPT 里划删除线或写批注，汇总后一键交给右侧 AI；AI 改完文件，被改的文字自动标绿。Markdown 与 Word 可就地改文字并写回磁盘（Word 是页面视图，支持字体、字号、颜色、高亮，改完 Ctrl+S 保存）。另有拖动分隔线、三种布局预设、窄窗口单栏切换，开关与比例按会话保存。不打包任何 Office 引擎，不含凭据，编辑时不联网。已在 DSH 0.2.2-rc.5 上验证。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

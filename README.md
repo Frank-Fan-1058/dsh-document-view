@@ -142,12 +142,12 @@ The editor is [Milkdown](https://milkdown.dev) (Crepe, MIT), bundled with the pl
 A `.docx` opens as a **page**: the document's own paper size, margins and style table, with the text edited where it sits. **Ctrl/Cmd+S** (or **Save**) writes the file back.
 
 - **Click anywhere in a paragraph or a table cell and type.** The caret lands where you clicked, including a cell's padding. Typing does not rebuild the page.
-- **Undo and redo.** **Ctrl/Cmd+Z**, **Ctrl/Cmd+Shift+Z** (or **Ctrl+Y**), plus the two toolbar buttons. A burst of typing is one undo step, and the history covers the whole document rather than one paragraph.
+- **Undo.** The browser's own **Ctrl/Cmd+Z**, reliable only inside the paragraph you are typing in. To drop every edit and go back to the file on disk, use **Revert** in the toolbar.
 - **Character formatting.** Bold, italic, underline, strikethrough, **font**, size, colour, highlight, clear formatting (**Ctrl/Cmd+B / I / U**). Each property is written into that run's own `w:rPr`, so everything else Word declared there (font, language, spacing) survives.
 - **Fits the panel.** The page opens scaled to the panel width — 30% to 200%, so a wide panel zooms in instead of leaving margins; the zoom button returns it to 100%.
 - **It is an approximation.** Fonts, sizes, spacing, indents, alignment and table structure follow the document; pages are not re-broken and columns are not recomputed. Use the rendered preview for real pagination.
 - **Edits are visible.** Edited paragraphs carry a pale highlight and a left bar, the footer counts unsaved changes, and **Revert** restores the file's own text.
-- **Read-only paragraphs are shown in place.** A paragraph holding an image, a field, a tab, a line break, a comment or revision mark, or a text box is dimmed and badged (hover for the reason); the **Read-only** button folds them into one line.
+- **Read-only paragraphs are shown in place.** A paragraph holding an image, a field, a tab, a line break, a comment or revision mark, or a text box is dimmed and badged (hover for the reason).
 - **Text only, never the layout.** The text of plain paragraphs and table cells is rewritten; every other part of the package (images, styles, numbering, headers) is copied verbatim, so nothing drifts.
 - **Formatting follows the text.** Word splits a mixed-format paragraph into runs; an edit touches only the run it belongs to. The one exception: deleting or pasting across a run boundary lets the browser merge two pieces of text, and the merged part takes the neighbouring run's format.
 - **The same three guards.** Inside the session workspace, the same content-digest conflict check, and a same-directory temporary file with an atomic rename. A document holding `vbaProject.bin` is refused, so macros and signatures survive.
@@ -238,7 +238,7 @@ node scripts/verify.mjs
 
 ## Roadmap
 
-Shipped: v1.0.0 first third-party installable release, v1.1.0 bilingual docs and safe-deactivation fallback, v1.1.1 npm trusted publishing, v1.2.0 page annotations and edit highlighting, v1.3.x Markdown and Word editing in place, v1.4.0 SuperDoc removed, Word cell editing and undo/redo.
+Shipped: v1.0.0 first third-party installable release, v1.1.0 bilingual docs and safe-deactivation fallback, v1.1.1 npm trusted publishing, v1.2.0 page annotations and edit highlighting, v1.3.x Markdown and Word editing in place, v1.4.0 SuperDoc removed, Word cells click-to-edit.
 
 Already listed: npm package, 1024 Store / awesome catalog (PR #942 merged), and the GitHub `dsh-plugin` topic. Next (feedback-driven): follow up on the dsh-market catalog PR review; re-verify after new DSH releases; add more locales and layout presets. See [ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
 

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Document view",
-    "description": "A split document view for DeepSeek Harness: the document in the center, the chat on the right. Strike out text or leave comments in Word / PDF / PowerPoint, send the whole review to the AI in one message, and see each changed span highlighted in green. Markdown and Word text can be edited in place and written back to disk (Word opens as a page view with font, size, colour, highlight and undo/redo; Ctrl+S saves). Also: a draggable divider, three layout presets, a Document/Chat switch in narrow windows, saved per session. No Office engine is bundled, no credentials are stored, and editing makes no network request. Verified on DSH 0.2.2-rc.5.",
+    "description": "A split document view for DeepSeek Harness: the document in the center, the chat on the right. Strike out text or leave comments in Word / PDF / PowerPoint, send the whole review to the AI in one message, and see each changed span highlighted in green. Markdown and Word text can be edited in place and written back to disk (Word opens as a page view with font, size, colour and highlight; Ctrl+S saves). Also: a draggable divider, three layout presets, a Document/Chat switch in narrow windows, saved per session. No Office engine is bundled, no credentials are stored, and editing makes no network request. Verified on DSH 0.2.2-rc.5.",
     "detail": "docs/DETAIL.md"
   }
 }
