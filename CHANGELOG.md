@@ -46,12 +46,12 @@
 
 **Word 工具栏新增字体下拉**：`applyRunOverrides` 支持 `w:rFonts`（ascii/hAnsi/eastAsia/cs 四个槽位同时写，中文段落才不会残留旧字体）；工具栏新增字体选择（宋体/黑体/微软雅黑/楷体/仿宋/等线/Times New Roman/Arial/Calibri/Cambria，与原字体合并去重）；字号/字体控件收窄，高亮按钮改紧凑下划样式（对齐 SuperDoc 工具栏观感）。
 
-> 待用户实测确认后定版（当前 manifest 仍为 1.3.1）；verify 断言已同步为「缩放值直接内联在 `.dvw-fit`（不再有 `--dvw-zoom`）」与「页面盒是 border-box」。
+> verify 断言已同步为「缩放值直接内联在 `.dvw-fit`（不再有 `--dvw-zoom`）」与「页面盒是 border-box」。
 > 2026-11-29 19:58 现场读数已确认修复生效（`fitInline:0.87`、computed `zoom:0.87`、纸面 `794px` = A4），临时自查上报（缩放链路 / 渲染次数 / 左下角读数框）已全部撤除。
 
-### Markdown 编辑器换成 Milkdown 所见即所得
+**Word 工具栏在窄面板下不再裁剪缩放按钮**：工具栏拆成「可横向滚动的格式区 + 钉在右侧的读数区」，缩放百分比与状态文字固定在右边，面板再窄也能点到（此前 100% 时按钮被挤到面板边缘外）。
 
-未发布（Milkdown 所见即所得 Markdown 编辑器）
+### Markdown 编辑器换成 Milkdown 所见即所得
 
 **Markdown 编辑器升级为所见即所得**（用户目标：Word 与 Markdown 编辑体验统一）：此前 `.md` 文件只有纯文本 textarea 就地编辑。现在默认以 [Milkdown Crepe](https://milkdown.dev)（MIT，基于 ProseMirror）渲染所见即所得界面，工具条加「源码 / 所见即所得」切换按钮；Milkdown 资产加载失败或启动异常时自动降级回原纯文本编辑器，不弹错不打断。
 

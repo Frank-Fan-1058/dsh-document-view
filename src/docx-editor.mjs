@@ -90,9 +90,15 @@ function ensureWordEditorStyles() {
     // The toolbar is one row that must not wrap (user 2026-11-28: a wrapped row
     // looked broken). Buttons keep their labels, the toolbar scrolls sideways
     // only as a last resort, and secondary controls sit in the right menu.
-    '.dvw-bar { display:flex; align-items:center; gap:4px; padding:5px 10px; flex:none;',
-    ' font-size:12px; border-bottom:1px solid var(--dsw-alias-border-l3,#e3e3e3); min-width:0;',
-    ' overflow-x:auto; scrollbar-width:none; white-space:nowrap; }',
+    // The toolbar scrolls sideways when the panel is narrow, but the zoom
+    // reading has to stay reachable: it sits in a docked strip outside the
+    // scroller (user 2026-12-01: at 100% the button was clipped by the edge).
+    '.dvw-barwrap { display:flex; align-items:center; flex:none; min-width:0;',
+    ' border-bottom:1px solid var(--dsw-alias-border-l3,#e3e3e3); }',
+    '.dvw-bar { display:flex; align-items:center; gap:4px; padding:5px 0 5px 10px; flex:1 1 auto;',
+    ' font-size:12px; min-width:0; overflow-x:auto; scrollbar-width:none; white-space:nowrap; }',
+    '.dvw-dock { display:flex; align-items:center; gap:4px; flex:none; min-width:0; max-width:60%;',
+    ' padding:5px 10px 5px 0; }',
     '.dvw-bar::-webkit-scrollbar { display:none; }',
     '.dvw-bar > * { flex:none; min-width:0; }',
     '.dvw-bar .dvw-btn, .dvw-bar .dvw-size, .dvw-bar .dvw-msg { flex-shrink:0; }',
@@ -1741,6 +1747,7 @@ export function createWordEditorBody(React, options) {
     }, label);
 
     return h('div', { className: 'dvw-shell', ref: root },
+      h('div', { className: 'dvw-barwrap' },
       h('div', { className: 'dvw-bar' },
         h('span', { className: 'dvw-group' },
           h('button', {
@@ -1814,12 +1821,14 @@ export function createWordEditorBody(React, options) {
             size: null, color: null, highlight: null,
           }),
         }, '清格式'),
-        h('span', { className: 'dvw-sep' }),
+      ),
+      h('div', { className: 'dvw-dock' },
         h('span', { className: 'dvw-msg dvw-grow' }, message),
         h('button', {
           type: 'button', className: 'dvw-btn' + (fitWidth ? ' is-on' : ''),
           onClick: () => setFitWidth(value => !value), title: '按面板宽度缩放页面',
         }, fitWidth ? Math.round(zoom * 100) + '%' : '100%'),
+      ),
       ),
       state.blocked !== undefined ? h('div', { className: 'dvw-banner' }, state.blocked) : null,
       h('div', { className: 'dvw-scroll', ref: scroll, onMouseUp: captureSelection },
