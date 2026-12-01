@@ -726,6 +726,9 @@ check('host refuses a stale overwrite', host.includes('replaceIfVersion') && hos
 check('host fences writes to the workspace', host.includes('fs.contains(rootTarget, target)'));
 check('host validates the resolved file suffix', host.includes('processPath'));
 check('client.js has no external URL', !/https?:\/\//.test(client));
+// SuperDoc was removed on 2026-12-01 (backed up under 归档/, never in the package).
+// Nothing in the shipped half may mention it again, or it is back by accident.
+check('client.js carries no superdoc integration', !/superdoc/i.test(client) && !/superdoc/i.test(host));
 // The only fetch allowed is the host's local dsh-resource:// protocol, used to
 // read the file you already opened so our own HTML preview can render it. It is
 // not a network call: no http(s) URL, no WebSocket, no XHR. The editor's own
