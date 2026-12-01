@@ -81,7 +81,7 @@ DSH 发布新版本后，维护者按以下步骤复核（可提 PR）：
 
 ## 许可与第三方组件
 
-- **本插件**为 **MIT**（1.3.0–1.3.2 曾为 AGPL-3.0-or-later 以配合已移除的 SuperDoc），全文见 `LICENSE`，第三方组件说明见 `NOTICE.md`。
+- **本插件**为 **MIT**（1.3.0–1.3.1 曾为 AGPL-3.0-or-later 以配合已移除的 SuperDoc），全文见 `LICENSE`，第三方组件说明见 `NOTICE.md`。
 
 ## 密钥与个人信息核查
 

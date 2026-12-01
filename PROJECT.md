@@ -10,7 +10,7 @@
 - 2026-12-01：**移除 SuperDoc 集成**（用户：「自研的 word 编辑好了，可以停掉 superdoc 的引入了，备份起来，不要在代码里面」）。
   - 删除：`src/superdoc-editor.mjs`、`src/superdoc-assets.mjs`、`index.js` 的只读路由注入、`scripts/build.mjs` 的拼接与注册开关、`scripts/verify.mjs` 的 `== superdoc editor ==` 整段（19 条断言）、`package.json` 的 `superdoc` 依赖、README/NOTICE/COMPATIBILITY 里的 SuperDoc 说明、`locale/*.json` 的描述句。
   - 备份（不入包、不入 git）：`归档/superdoc-集成-20261201/`，含两个源码文件、被删片段、移除前文档快照与 6 步恢复流程（最后含该集成的提交 `3518a0f`）。
-  - 许可证恢复为 **MIT**（1.3.0–1.3.2 曾为 AGPL-3.0-or-later）：`LICENSE` 换回 MIT 全文，`package.json` 的 `license` 已是 MIT，`NOTICE.md` 改为只说明本项目与 Milkdown。
+  - 许可证恢复为 **MIT**（1.3.0–1.3.1 曾为 AGPL-3.0-or-later）：`LICENSE` 换回 MIT 全文，`package.json` 的 `license` 已是 MIT，`NOTICE.md` 改为只说明本项目与 Milkdown。
   - 校验：`node scripts/build.mjs` + `node scripts/verify.mjs`（见构建日志）。
 - 2026-11-26（代码已落盘，**待实测**）：接 SuperDoc 编辑器 + 许可证改为 AGPL-3.0-or-later。
   - **许可证**：`LICENSE` 换为 AGPL-3.0 全文；新增 `NOTICE.md`（1.2.4 及更早为 MIT；SuperDoc 不随包分发；引擎为专有许可）。`package.json` 的 `license`、`files`（含 `NOTICE.md`）与 `dependencies` 同步。

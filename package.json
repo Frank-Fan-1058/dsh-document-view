@@ -1,7 +1,7 @@
 {
   "name": "dsh-document-view",
-  "version": "1.3.1",
-  "description": "Split document view for DeepSeek Harness: the document stays centered while the chat stays on the right. Edit Markdown and Word files in place with AI co-writing, annotate pages and send reviews to the AI, and see each edit highlighted.",
+  "version": "1.4.0",
+  "description": "Split document view for DeepSeek Harness: the document in the center, the chat on the right. Comment on the page and send the review to the AI, edit Markdown and Word text in place, and see every edit highlighted.",
   "type": "module",
   "main": "index.js",
   "exports": {

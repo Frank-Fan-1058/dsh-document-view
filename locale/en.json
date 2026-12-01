@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Document view",
-    "description": "A split document view for DeepSeek Harness: the document stays centered while the conversation stays on the right. Select text in Word / PDF / PowerPoint to strike it out or leave a comment; the review panel lists every mark by page and sends the whole review to the AI as one structured message. After the agent edits the file, each changed span is highlighted in green. Also: a resizable divider, three layout presets, auto-enter on document view, and a Document/Chat switch in narrow windows - saved per session. Editing is built in too: Markdown and Word text can be edited in place and written back to disk (Word opens as a page view with bold/size/colour character formatting, content-digest conflict checks, only the body XML part replaced, macro documents refused). The plugin bundles no third-party engine and holds no credentials. Verified on DSH 0.2.2-rc.5.",
+    "description": "A split document view for DeepSeek Harness: the document in the center, the chat on the right. Strike out text or leave comments in Word / PDF / PowerPoint, send the whole review to the AI in one message, and see each changed span highlighted in green. Markdown and Word text can be edited in place and written back to disk (Word opens as a page view with font, size, colour, highlight and undo/redo; Ctrl+S saves). Also: a draggable divider, three layout presets, a Document/Chat switch in narrow windows, saved per session. No Office engine is bundled, no credentials are stored, and editing makes no network request. Verified on DSH 0.2.2-rc.5.",
     "detail": "docs/DETAIL.md"
   }
 }

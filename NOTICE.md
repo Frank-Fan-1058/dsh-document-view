@@ -4,7 +4,7 @@
 version 3 or later** — see [LICENSE](LICENSE).
 
 The plugin is MIT-licensed and bundles its own editors (Markdown through
-Milkdown, Word through this project's own code). Versions 1.3.0–1.3.2 briefly
+Milkdown, Word through this project's own code). Versions 1.3.0–1.3.1 briefly
 carried an optional SuperDoc integration and were relicensed to AGPL-3.0-or-later
 for it; that integration was removed on 2026-12-01 (kept outside the package, in
 `归档/superdoc-集成-20261201/`) and the project is MIT again.

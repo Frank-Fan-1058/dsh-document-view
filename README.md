@@ -3,7 +3,7 @@
 
   <h1>dsh-document-view</h1>
 
-  <p><strong>Read the document. Keep the conversation. Mark it up.</strong><br />A split document view for DeepSeek Harness: the file stays in the center, your AI chat stays on the right; strike out or comment on the page, send the review to the AI, and see each edit highlighted.</p>
+  <p><strong>Read the document. Keep the conversation. Mark it up.</strong><br />A split document view for DeepSeek Harness: the file stays in the center, your chat on the right. Comment on the page and send the review to the AI, edit Markdown and Word text in place, and see every edit highlighted.</p>
 
   <p>English · <a href="README.zh.md">简体中文 →</a></p>
 </div>
@@ -54,7 +54,7 @@ dsh plugin --profile web add dsh-document-view
 dsh1024 plugin --profile web add dsh-document-view
 ```
 
-Package: [npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view) (currently `1.2.0`). Enable it in the DSH plugin list and refresh the page. Other install options are in [Install](#install).
+Package: [npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view) (currently `1.4.0`). Enable it in the DSH plugin list and refresh the page. Other install options are in [Install](#install).
 
 ## The problem
 
@@ -95,8 +95,7 @@ Select text in the Word / PDF / PowerPoint page and a small toolbar appears:
 
 The **Annotate N** button in the document toolbar opens the review list: jump to a mark, edit the comment, delete it. **Send to AI** turns the whole list into one structured message (file path, page, exact target text, surrounding context, request, working conventions) in the right-hand conversation. The agent edits the original file, and the native preview follows the disk change. Annotations are kept per file path in browser storage, so a refresh or restart keeps them.
 
-> Excel previews are an in-plugin canvas without a text layer, so they are outside this version.
-> Word editing is not part of this release: the preview toolbar already has an "open in app" control that hands the file to Word / WPS; saving there refreshes the preview. **Markdown is editable in the editor itself — see section 7.**
+> Excel previews are an in-plugin canvas without a text layer, so they stay read-only in this version. **Word and Markdown are editable in place — see sections 7 and 8.**
 
 ### 3. See where the edit landed
 
@@ -130,6 +129,8 @@ Rendering, conversion and preview of PDF, Word, Excel, PowerPoint and local HTML
 
 A `.md` file opens in an editor tab instead of the read-only text preview. Edit, then press **Ctrl/Cmd+S** (or **Save**); the file on disk changes immediately and the agent sees the new content at once.
 
+The editor is [Milkdown](https://milkdown.dev) (Crepe, MIT), bundled with the plugin and loaded from local routes — no CDN, no network request while you edit. The **Source / WYSIWYG** switch in the toolbar flips back to plain text, and a bundle that fails to load falls back to the plain editor on its own.
+
 - **Markdown only** — `.md` and `.markdown`. PDF, Excel, PowerPoint and HTML stay read-only, exactly as before; Word is section 8.
 - **Inside the workspace only** — a save is refused when the path leaves the session workspace, when the resolved file is not Markdown, and when the text exceeds 4 MB.
 - **Never clobbers a newer file** — the editor remembers the digest of what it opened. If the file changed underneath it (the agent edited it, another window saved it), the save is refused with a conflict rather than overwriting; reload to get the newer text.
@@ -138,20 +139,19 @@ A `.md` file opens in an editor tab instead of the read-only text preview. Edit,
 
 ### 8. Edit Word text in place
 
-A `.docx` opens as a **page**: laid out on the document's own paper size and style table, with the text edited in place. **Ctrl/Cmd+S** (or **Save**) writes the file back.
+A `.docx` opens as a **page**: the document's own paper size, margins and style table, with the text edited where it sits. **Ctrl/Cmd+S** (or **Save**) writes the file back.
 
-- **Looks like the document, not like a form** — paper size and margins come from the package's `sectPr`; size, weight, colour, alignment, indents, spacing and highlighting come from its own `styles.xml` plus each paragraph's direct formatting. Tables are rebuilt as tables, and explicit page breaks split the sheet. The page scales to the panel width by default; the zoom button returns it to 100%.
-- **Character formatting is editable** — select text and use the toolbar for bold, italic, underline, strikethrough, size, colour, highlight and **clear formatting** (**Ctrl/Cmd+B / I / U**). Each property is written into that run's own `w:rPr`, so everything else Word declared there (font, language, spacing) survives untouched.
-- **It is an approximation** — it matches the document's font, size, spacing, indents, alignment and table structure; it does not reflow pages or recompute line breaking and columns. For the real pagination, use the rendered preview.
-- **Edits are marked** — edited paragraphs carry a pale highlight and a left bar, the footer counts unsaved changes, and **Revert** puts the file's own text back.
-- **Read-only paragraphs are shown in place** — a paragraph holding an image, a field, a tab, a line break, a comment or revision mark, or a text box is dimmed and badged 只读 (hover for the reason); the **只读段落** button folds them into one line.
-
-- **Text only, never the layout** — v1 edits the text of plain paragraphs in the Word body, table cells included. A paragraph holding an image, a field, a tab, a line break, a comment or revision mark, or a text box is marked read-only with its reason instead of being rewritten.
-- **Every other byte is copied verbatim** — a Word file is a zip package; only the document XML part is replaced, so images and every other part keep their original compressed bytes and cannot drift.
-- **Formatting follows the text, it is no longer flattened** — Word splits a mixed-format paragraph into several runs; the editor remembers each run's own formatting, so typing and formatting only touch the run they belong to and the rest of the paragraph keeps its look. The one exception: deleting or pasting across a run boundary lets the browser merge two pieces of text, and the merged part follows the neighbouring run's formatting.
-- **The same three guards** — inside the session workspace, the same content-digest conflict check, and a same-directory temporary file with an atomic rename.
-- **Macro documents are refused** — a document holding `vbaProject.bin` is not written back, so macros and signatures survive.
-- **The rendered preview is one click away** — the built-in Word renderer is still registered; the viewer switcher in the tab toolbar flips back to it, where annotations work as before.
+- **Click anywhere in a paragraph or a table cell and type.** The caret lands where you clicked, including a cell's padding. Typing does not rebuild the page.
+- **Undo and redo.** **Ctrl/Cmd+Z**, **Ctrl/Cmd+Shift+Z** (or **Ctrl+Y**), plus the two toolbar buttons. A burst of typing is one undo step, and the history covers the whole document rather than one paragraph.
+- **Character formatting.** Bold, italic, underline, strikethrough, **font**, size, colour, highlight, clear formatting (**Ctrl/Cmd+B / I / U**). Each property is written into that run's own `w:rPr`, so everything else Word declared there (font, language, spacing) survives.
+- **Fits the panel.** The page opens scaled to the panel width — 30% to 200%, so a wide panel zooms in instead of leaving margins; the zoom button returns it to 100%.
+- **It is an approximation.** Fonts, sizes, spacing, indents, alignment and table structure follow the document; pages are not re-broken and columns are not recomputed. Use the rendered preview for real pagination.
+- **Edits are visible.** Edited paragraphs carry a pale highlight and a left bar, the footer counts unsaved changes, and **Revert** restores the file's own text.
+- **Read-only paragraphs are shown in place.** A paragraph holding an image, a field, a tab, a line break, a comment or revision mark, or a text box is dimmed and badged (hover for the reason); the **Read-only** button folds them into one line.
+- **Text only, never the layout.** The text of plain paragraphs and table cells is rewritten; every other part of the package (images, styles, numbering, headers) is copied verbatim, so nothing drifts.
+- **Formatting follows the text.** Word splits a mixed-format paragraph into runs; an edit touches only the run it belongs to. The one exception: deleting or pasting across a run boundary lets the browser merge two pieces of text, and the merged part takes the neighbouring run's format.
+- **The same three guards.** Inside the session workspace, the same content-digest conflict check, and a same-directory temporary file with an atomic rename. A document holding `vbaProject.bin` is refused, so macros and signatures survive.
+- **The rendered preview is one click away.** The built-in Word renderer is still registered; the viewer switcher flips back to it, where annotations work as before.
 
 The exact host services this depends on are listed in the [compatibility notes](docs/COMPATIBILITY.md).
 
@@ -238,7 +238,7 @@ node scripts/verify.mjs
 
 ## Roadmap
 
-Shipped: v1.0.0 first third-party installable release, v1.1.0 bilingual docs and safe-deactivation fallback, v1.1.1 npm trusted publishing, v1.2.0 page annotations and edit highlighting.
+Shipped: v1.0.0 first third-party installable release, v1.1.0 bilingual docs and safe-deactivation fallback, v1.1.1 npm trusted publishing, v1.2.0 page annotations and edit highlighting, v1.3.x Markdown and Word editing in place, v1.4.0 SuperDoc removed, Word cell editing and undo/redo.
 
 Already listed: npm package, 1024 Store / awesome catalog (PR #942 merged), and the GitHub `dsh-plugin` topic. Next (feedback-driven): follow up on the dsh-market catalog PR review; re-verify after new DSH releases; add more locales and layout presets. See [ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
 
