@@ -1,6 +1,6 @@
 {
   "name": "dsh-document-view",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Split document view for DeepSeek Harness: the document in the center, the chat on the right. Comment on the page and send the review to the AI, edit Markdown and Word text in place, and see every edit highlighted.",
   "type": "module",
   "main": "index.js",
