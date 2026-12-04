@@ -153,6 +153,8 @@ export function installDocumentCollaboration(ctx, require) {
         if (!disposed && !raf) raf = requestAnimationFrame(() => { raf = 0; sync(); });
       };
       const currentId = () => sidebar.mounted.getSnapshot();
+      // The annotation scope hands its Excel chrome updater up to sync().
+      let syncSheetChrome = () => {};
       const active = () => { try { return sidebar.active(); } catch { return undefined; } };
       // ---- Document annotations -------------------------------------------
       // Marks ride the host's existing PDF text layer, so the reader keeps the
@@ -388,10 +390,11 @@ export function installDocumentCollaboration(ctx, require) {
         return { quote: normalizeQuote(value ? range + ' · ' + value : range), range, value };
       }
       function ensureSheetButton(panel) {
-        // FortuneSheet's toolbar is the natural home; a build without it still
-        // gets the button, pinned to the preview's top-right corner.
-        const dock = panel.querySelector('.fortune-toolbar');
-        const host = dock || panel;
+        // This preview renders FortuneSheet with showToolbar:false, so there is
+        // no toolbar to hang a button on: the read-only formula bar is the one
+        // piece of chrome that is always there, next to the cell address.
+        const nameBox = panel.querySelector('.fortune-name-box-container');
+        const host = (nameBox && nameBox.parentElement) || panel;
         let button = host.querySelector('.fdc-sheet-anno');
         if (!button) {
           button = document.createElement('button');
@@ -409,14 +412,8 @@ export function installDocumentCollaboration(ctx, require) {
             annotationContext(currentId(), address);
             openAnnotationEditor({ pageEl: panel, surface: 'sheet', page: 1, quote: anchor.quote, range: null }, button.getBoundingClientRect());
           });
-          if (!dock) {
-            button.style.position = 'absolute';
-            button.style.top = '8px';
-            button.style.right = '14px';
-            button.style.zIndex = '6';
-            button.style.background = '#fff';
-          }
-          host.appendChild(button);
+          if (nameBox) host.insertBefore(button, nameBox.nextSibling);
+          else host.appendChild(button);
         }
         const pending = annoPath ? book.items(annoPath).filter(item => item.status !== 'sent').length : 0;
         button.textContent = pending ? '批注 ' + pending : '批注';
@@ -425,6 +422,7 @@ export function installDocumentCollaboration(ctx, require) {
         const panel = sheetPanel();
         if (panel) ensureSheetButton(panel);
       }
+      syncSheetChrome = syncSheetButton;
       function paintAnnotations() {
         if (disposed) return;
         const items = annotationPage();
@@ -632,6 +630,9 @@ export function installDocumentCollaboration(ctx, require) {
         toast(saved
           ? (type === 'delete' ? '已加删除线' : '已保存批注')
           : '批注只在本页有效（本地存储写入失败）', !saved);
+        // A sheet has no marks to click on, so hand the reader the review list
+        // right away: that is where the marks get submitted.
+        if (info.surface === 'sheet') openAnnotationPanel();
       }
       function openAnnotationEditor(info, rect) {
         annoPending = info;
@@ -1289,6 +1290,7 @@ export function installDocumentCollaboration(ctx, require) {
         const inventory = sidebar.openTabs.getSnapshot();
         const sessionRoot = document.querySelector(`[data-sidebar-right-session="${CSS.escape(id)}"]`) || right || document;
         const htmlPreview = !!sessionRoot.querySelector('iframe[data-html-preview]');
+        syncSheetChrome();
         const docs = inventory.filter(entry => entry.sessionId === id && isDocument(entry.contentId)).length + (htmlPreview ? 1 : 0);
         // A document the AI just wrote shows up as a deliverable card / file
         // mention in the conversation before anybody opens it. That presence —
