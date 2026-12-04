@@ -54,7 +54,7 @@ dsh plugin --profile web add dsh-document-view
 dsh1024 plugin --profile web add dsh-document-view
 ```
 
-包地址：[npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view)（当前 `1.4.1`）。装完在 DSH 插件列表启用、刷新页面即可。其它装法见 [安装](#安装)。
+包地址：[npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view)（当前 `1.4.2`）。装完在 DSH 插件列表启用、刷新页面即可。其它装法见 [安装](#安装)。
 
 ## 为什么需要它
 
@@ -238,7 +238,7 @@ node scripts/verify.mjs
 
 ## 路线图
 
-已发布：v1.0.0 首个第三方可安装版本、v1.1.0 双语文档与安全兜底、v1.1.1 npm trusted publishing、v1.2.0 文档批注与改动高亮、v1.3.x Markdown 与 Word 就地编辑、v1.4.0 移除 SuperDoc、Word 单元格点哪改哪；v1.4.1 窄面板工具栏修复。
+已发布：v1.0.0 首个第三方可安装版本、v1.1.0 双语文档与安全兜底、v1.1.1 npm trusted publishing、v1.2.0 文档批注与改动高亮、v1.3.x Markdown 与 Word 就地编辑、v1.4.0 移除 SuperDoc、Word 单元格点哪改哪；v1.4.1 窄面板工具栏修复、v1.4.2 Excel 单元格批注。
 
 已收录：npm 包、1024 Store / awesome 目录（PR #942 已合并）、GitHub `dsh-plugin` topic。接下来（按反馈排期）：跟进 dsh-market 目录 PR 审核；DSH 新版本发布后按升级复核清单重验；视反馈补充更多语言与布局预设。完整清单见 [ROADMAP.md](ROADMAP.md)，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 

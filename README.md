@@ -54,7 +54,7 @@ dsh plugin --profile web add dsh-document-view
 dsh1024 plugin --profile web add dsh-document-view
 ```
 
-Package: [npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view) (currently `1.4.1`). Enable it in the DSH plugin list and refresh the page. Other install options are in [Install](#install).
+Package: [npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view) (currently `1.4.2`). Enable it in the DSH plugin list and refresh the page. Other install options are in [Install](#install).
 
 ## The problem
 
@@ -238,7 +238,7 @@ node scripts/verify.mjs
 
 ## Roadmap
 
-Shipped: v1.0.0 first third-party installable release, v1.1.0 bilingual docs and safe-deactivation fallback, v1.1.1 npm trusted publishing, v1.2.0 page annotations and edit highlighting, v1.3.x Markdown and Word editing in place, v1.4.0 SuperDoc removed, Word cells click-to-edit; v1.4.1 narrow-panel toolbar fix.
+Shipped: v1.0.0 first third-party installable release, v1.1.0 bilingual docs and safe-deactivation fallback, v1.1.1 npm trusted publishing, v1.2.0 page annotations and edit highlighting, v1.3.x Markdown and Word editing in place, v1.4.0 SuperDoc removed, Word cells click-to-edit; v1.4.1 narrow-panel toolbar fix, v1.4.2 cell-level review marks on Excel previews.
 
 Already listed: npm package, 1024 Store / awesome catalog (PR #942 merged), and the GitHub `dsh-plugin` topic. Next (feedback-driven): follow up on the dsh-market catalog PR review; re-verify after new DSH releases; add more locales and layout presets. See [ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
 
