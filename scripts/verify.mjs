@@ -697,6 +697,12 @@ check('client.js contains host contract guard', client.includes('hostContractInt
 check('client.js includes annotation prompt formatter', client.includes('formatAnnotationPrompt'));
 check('client.js includes annotation marks', client.includes('fdc-anno-mark') && client.includes('AnnotationBook'));
 check('markdown previews are annotatable', client.includes("ANNO_HTML = '[data-document-markdown]") && client.includes("item.surface === 'html'"));
+// An Excel preview is a canvas grid: nothing to select, so the mark anchors on
+// the cell address the name box already shows, and submits through the same book.
+check('excel previews are annotatable by cell', client.includes("ANNO_SHEET = '[data-excel-preview]")
+  && client.includes("'.fortune-name-box'") && client.includes("'.fortune-fx-input'")
+  && client.includes("surface: 'sheet'") && client.includes('fdc-sheet-anno'));
+check('a sheet mark carries no text range', client.includes('rects: info.range ? annotationPct(info.pageEl, info.range) : undefined'));
 check('annotation surface survives storage', client.includes("surface: raw.surface === 'html' ? 'html' : raw.surface === 'docx' ? 'docx' : 'pdf'") && client.includes("surface: info.surface"));
 // Word marks reuse the PDF/Markdown store, anchor by paragraph + offsets, print
 // 「第 N 段」, and submit through the same conversation channel. The margin chip is

@@ -105,6 +105,8 @@ export function installDocumentCollaboration(ctx, require) {
         .fdc-anno-mark.is-sent { opacity:.55; }
         .fdc-anno-mark.is-sent.is-done { opacity:1; }
         .fdc-anno-badge { position:absolute; transform:translate(-50%,-50%); min-width:16px; height:16px; box-sizing:border-box; border:0; border-radius:8px; background:#b45309; color:#fff; font:600 10px/16px system-ui,sans-serif; text-align:center; padding:0 3px; pointer-events:auto; cursor:pointer; z-index:4; box-shadow:0 1px 3px #0003; }
+        .fdc-sheet-anno { height:24px; margin-left:6px; padding:0 8px; border:1px solid var(--dsw-alias-border-l2,#d0d5dd); border-radius:5px; background:transparent; color:inherit; font:500 12px/22px system-ui,sans-serif; cursor:pointer; }
+        .fdc-sheet-anno:hover { background:var(--dsw-alias-bg-l2,#f2f4f7); }
         .fdc-anno-badge.is-done { background:#15803d; }
         .fdc-anno-bubble { position:fixed; z-index:1200; display:flex; gap:2px; padding:3px; border:1px solid var(--dsw-alias-border-l3,#ddd); border-radius:8px; background:var(--dsw-alias-bg-base,#fff); box-shadow:0 6px 20px #0002; }
         .fdc-anno-bubble button,.fdc-anno-editor button,.fdc-anno-panel button,.fdc-anno-toast button { font:inherit; font-size:12px; border:0; border-radius:6px; padding:4px 9px; cursor:pointer; background:transparent; color:var(--dsw-alias-label-primary,#333); white-space:nowrap; }
@@ -161,6 +163,9 @@ export function installDocumentCollaboration(ctx, require) {
       const ANNO_SURFACE = '[data-document-zoom-surface]';
       // Markdown / text previews are plain HTML: no PDF pages, no zoom surface.
       const ANNO_HTML = '[data-document-markdown]';
+      // Excel previews paint their grid onto a canvas: no text to select, so a
+      // review mark anchors on the cell range the name box already shows.
+      const ANNO_SHEET = '[data-excel-preview]';
       let annoPath = '', annoSession = '', annoTimer = 0;
       let annoBubble, annoEditor, annoPanel, annoToast, annoToastTimer, annoPending;
       const bump = () => {
@@ -371,11 +376,61 @@ export function installDocumentCollaboration(ctx, require) {
         }
         return layer;
       }
+      function sheetPanel() {
+        const root = annotationRoot();
+        const panels = [...root.querySelectorAll(ANNO_SHEET)].filter(element => element.getClientRects().length > 0);
+        return panels[0] || null;
+      }
+      function sheetAnchor(panel) {
+        const range = (panel.querySelector('.fortune-name-box')?.textContent || '').trim();
+        if (!range) return null;
+        const value = (panel.querySelector('.fortune-fx-input')?.value || '').trim();
+        return { quote: normalizeQuote(value ? range + ' · ' + value : range), range, value };
+      }
+      function ensureSheetButton(panel) {
+        // FortuneSheet's toolbar is the natural home; a build without it still
+        // gets the button, pinned to the preview's top-right corner.
+        const dock = panel.querySelector('.fortune-toolbar');
+        const host = dock || panel;
+        let button = host.querySelector('.fdc-sheet-anno');
+        if (!button) {
+          button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'fdc-sheet-anno';
+          button.title = '给当前单元格（或选区）写批注，和 Word、Markdown 的批注一样提交给 AI';
+          button.addEventListener('pointerdown', event => event.stopPropagation());
+          button.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            const anchor = sheetAnchor(panel);
+            if (!anchor) { toast('先点一个单元格再批注', true); return; }
+            const address = active()?.contentId || '';
+            if (!/\.(xlsx|xlsm|xls)$/i.test(address)) { toast('当前文件不支持批注', true); return; }
+            annotationContext(currentId(), address);
+            openAnnotationEditor({ pageEl: panel, surface: 'sheet', page: 1, quote: anchor.quote, range: null }, button.getBoundingClientRect());
+          });
+          if (!dock) {
+            button.style.position = 'absolute';
+            button.style.top = '8px';
+            button.style.right = '14px';
+            button.style.zIndex = '6';
+            button.style.background = '#fff';
+          }
+          host.appendChild(button);
+        }
+        const pending = annoPath ? book.items(annoPath).filter(item => item.status !== 'sent').length : 0;
+        button.textContent = pending ? '批注 ' + pending : '批注';
+      }
+      function syncSheetButton() {
+        const panel = sheetPanel();
+        if (panel) ensureSheetButton(panel);
+      }
       function paintAnnotations() {
         if (disposed) return;
         const items = annotationPage();
         const numbers = new Map(items.map((item, index) => [item.id, index + 1]));
         const pageRoot = annotationRoot();
+        syncSheetButton();
         const pages = [...pageRoot.querySelectorAll(ANNO_PAGE)].filter(element => element.getClientRects().length > 0);
         const pageOf = new Map(pages.map(element => [Number(element.getAttribute('data-pdf-page')), element]));
         const htmlHosts = [...pageRoot.querySelectorAll(ANNO_HTML)].filter(element => element.getClientRects().length > 0);
@@ -567,7 +622,8 @@ export function installDocumentCollaboration(ctx, require) {
           note,
           prefix,
           suffix,
-          rects: annotationPct(info.pageEl, info.range),
+          // A sheet mark has no text range: its anchor is the cell address.
+          rects: info.range ? annotationPct(info.pageEl, info.range) : undefined,
         });
         closeAnnotationUi();
         bump();

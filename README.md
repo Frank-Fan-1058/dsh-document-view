@@ -95,7 +95,7 @@ Select text in the Word / PDF / PowerPoint page and a small toolbar appears:
 
 The **Annotate N** button in the document toolbar opens the review list: jump to a mark, edit the comment, delete it. **Send to AI** turns the whole list into one structured message (file path, page, exact target text, surrounding context, request, working conventions) in the right-hand conversation. The agent edits the original file, and the native preview follows the disk change. Annotations are kept per file path in browser storage, so a refresh or restart keeps them.
 
-> Excel previews are an in-plugin canvas without a text layer, so they stay read-only in this version. **Word and Markdown are editable in place — see sections 7 and 8.**
+> Excel previews are an in-plugin canvas without a text layer, so they stay read-only in this version; you can still leave **cell-level review marks** on them (click a cell, then the 批注 button in the toolbar). **Word and Markdown are editable in place — see sections 7 and 8.**
 
 ### 3. See where the edit landed
 
