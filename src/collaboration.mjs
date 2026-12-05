@@ -105,8 +105,6 @@ export function installDocumentCollaboration(ctx, require) {
         .fdc-anno-mark.is-sent { opacity:.55; }
         .fdc-anno-mark.is-sent.is-done { opacity:1; }
         .fdc-anno-badge { position:absolute; transform:translate(-50%,-50%); min-width:16px; height:16px; box-sizing:border-box; border:0; border-radius:8px; background:#b45309; color:#fff; font:600 10px/16px system-ui,sans-serif; text-align:center; padding:0 3px; pointer-events:auto; cursor:pointer; z-index:4; box-shadow:0 1px 3px #0003; }
-        .fdc-sheet-anno { height:24px; margin-left:6px; padding:0 8px; border:1px solid var(--dsw-alias-border-l2,#d0d5dd); border-radius:5px; background:transparent; color:inherit; font:500 12px/22px system-ui,sans-serif; cursor:pointer; }
-        .fdc-sheet-anno:hover { background:var(--dsw-alias-bg-l2,#f2f4f7); }
         .fdc-anno-badge.is-done { background:#15803d; }
         .fdc-anno-bubble { position:fixed; z-index:1200; display:flex; gap:2px; padding:3px; border:1px solid var(--dsw-alias-border-l3,#ddd); border-radius:8px; background:var(--dsw-alias-bg-base,#fff); box-shadow:0 6px 20px #0002; }
         .fdc-anno-bubble button,.fdc-anno-editor button,.fdc-anno-panel button,.fdc-anno-toast button { font:inherit; font-size:12px; border:0; border-radius:6px; padding:4px 9px; cursor:pointer; background:transparent; color:var(--dsw-alias-label-primary,#333); white-space:nowrap; }
@@ -389,46 +387,72 @@ export function installDocumentCollaboration(ctx, require) {
         const value = (panel.querySelector('.fortune-fx-input')?.value || '').trim();
         return { quote: normalizeQuote(value ? range + ' · ' + value : range), range, value };
       }
-      function ensureSheetButton(panel) {
-        // This preview renders FortuneSheet with showToolbar:false, so there is
-        // no toolbar to hang a button on: the read-only formula bar is the one
-        // piece of chrome that is always there, next to the cell address.
-        const nameBox = panel.querySelector('.fortune-name-box-container');
-        const host = (nameBox && nameBox.parentElement) || panel;
-        let button = host.querySelector('.fdc-sheet-anno');
-        if (!button) {
-          button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'fdc-sheet-anno';
-          button.title = '给当前单元格（或选区）写批注，和 Word、Markdown 的批注一样提交给 AI';
-          button.addEventListener('pointerdown', event => event.stopPropagation());
-          button.addEventListener('click', event => {
-            event.preventDefault();
-            event.stopPropagation();
-            const anchor = sheetAnchor(panel);
-            if (!anchor) { toast('先点一个单元格再批注', true); return; }
-            const address = active()?.contentId || '';
-            if (!/\.(xlsx|xlsm|xls)$/i.test(address)) { toast('当前文件不支持批注', true); return; }
-            annotationContext(currentId(), address);
-            openAnnotationEditor({ pageEl: panel, surface: 'sheet', page: 1, quote: anchor.quote, range: null }, button.getBoundingClientRect());
-          });
-          if (nameBox) host.insertBefore(button, nameBox.nextSibling);
-          else host.appendChild(button);
-        }
-        const pending = annoPath ? book.items(annoPath).filter(item => item.status !== 'sent').length : 0;
-        button.textContent = pending ? '批注 ' + pending : '批注';
-      }
-      function syncSheetButton() {
+      // The Excel annotation entry used to be a pill inside the formula bar,
+      // which read as a different, confusing control (user 2026-12-05). Excel
+      // now shares the top-right「批注」button with Word and PDF: the button
+      // opens the same review panel, and「添加批注」anchors on the cell the
+      // name box currently shows.
+      // Selection bubble (user 2026-12-05「word 是这种浮窗批注，EXCEL 能做吗」):
+      // clicking or box-selecting cells shows the same floating bubble beside
+      // the selection frame; the mark anchors on the name-box range. A sheet
+      // paints cells onto a canvas, so there is no text selection to read —
+      // only the cell/region granularity.
+      function sheetBubbleInfo() {
         const panel = sheetPanel();
-        if (panel) ensureSheetButton(panel);
+        if (!panel) return null;
+        const anchor = sheetAnchor(panel);
+        if (!anchor) return null;
+        // FortuneSheet renders each selection as a `.luckysheet-cell-selected`
+        // div inside `#luckysheet-cell-selected-boxs` (left/top already equal
+        // the selection rect). `.fortune-cell-area` is the whole canvas and
+        // would push the bubble to the canvas top — never use it as anchor.
+        const frame = panel.querySelector('.luckysheet-cell-selected');
+        const rect = frame?.getBoundingClientRect?.();
+        return { info: { pageEl: panel, surface: 'sheet', page: 1, quote: anchor.quote, range: null, sheet: true }, rect };
       }
-      syncSheetChrome = syncSheetButton;
+      function showSheetBubble(mouseEvent) {
+        const found = sheetBubbleInfo();
+        if (!found) return;
+        if (!annoBubble) {
+          annoBubble = document.createElement('div');
+          annoBubble.className = 'fdc-anno-bubble';
+          annoBubble.innerHTML = '<button type="button" data-act="comment">批注</button>';
+          annoBubble.addEventListener('pointerdown', event => event.preventDefault());
+          annoBubble.querySelector('[data-act="comment"]').addEventListener('click', () => {
+            if (!annoPending) return;
+            const rect = annoBubble.getBoundingClientRect();
+            openAnnotationEditor(annoPending, rect);
+            hideBubble();
+          });
+          document.body.appendChild(annoBubble);
+        }
+        annoPending = found.info;
+        annoBubble.hidden = false;
+        if (found.rect && found.rect.width > 0) placement(annoBubble, found.rect);
+        else if (mouseEvent) placement(annoBubble, { left: mouseEvent.clientX, top: mouseEvent.clientY, bottom: mouseEvent.clientY, right: mouseEvent.clientX });
+        else placement(annoBubble, undefined);
+      }
+      function addSheetAnnotation() {
+        const panel = sheetPanel();
+        const anchor = panel && sheetAnchor(panel);
+        if (!anchor) { toast('先点一个单元格再批注', true); return; }
+        const address = active()?.contentId || '';
+        if (!/\.(xlsx|xlsm|xls)$/i.test(address)) { toast('当前文件不支持批注', true); return; }
+        annotationContext(currentId(), address);
+        openAnnotationEditor({ pageEl: panel, surface: 'sheet', page: 1, quote: anchor.quote, range: null });
+      }
+      syncSheetChrome = () => {};
+      // Whether an Excel workbook is currently mounted in this session's panel.
+      const sessionRootSheet = () => {
+        const id = sidebar.mounted.getSnapshot();
+        const root = id ? document.querySelector(`[data-sidebar-right-session="${CSS.escape(id)}"]`) : null;
+        return !!((root || document).querySelector('[data-excel-preview]'));
+      };
       function paintAnnotations() {
         if (disposed) return;
         const items = annotationPage();
         const numbers = new Map(items.map((item, index) => [item.id, index + 1]));
         const pageRoot = annotationRoot();
-        syncSheetButton();
         const pages = [...pageRoot.querySelectorAll(ANNO_PAGE)].filter(element => element.getClientRects().length > 0);
         const pageOf = new Map(pages.map(element => [Number(element.getAttribute('data-pdf-page')), element]));
         const htmlHosts = [...pageRoot.querySelectorAll(ANNO_HTML)].filter(element => element.getClientRects().length > 0);
@@ -562,9 +586,15 @@ export function installDocumentCollaboration(ctx, require) {
         panel.style.left = '8px';
         panel.style.top = '8px';
         const width = panel.offsetWidth, height = panel.offsetHeight;
-        const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect ? rect.left : window.innerWidth - width - 16));
-        let top = rect ? rect.bottom + 6 : Math.max(40, (window.innerHeight - height) / 2);
-        if (top + height > window.innerHeight - 8) top = Math.max(8, (rect ? rect.top : window.innerHeight) - height - 6);
+        // No anchor: keep the popup on the document half. The plugin is a
+        // split view — the chat lives on the right, and a centered/floating
+        // panel can cover it (user 2026-12-05「弹出也不应该在右侧遮盖会话」),
+        // so dock to the left edge instead of the middle of the window.
+        const noRect = !rect || !(rect.width >= 0 && rect.height >= 0 && (rect.left || rect.top));
+        const left = noRect ? 8 : Math.max(8, Math.min(window.innerWidth - width - 8, rect.left));
+        let top = noRect ? Math.max(40, (window.innerHeight - height) / 2)
+          : rect.bottom + 6;
+        if (top + height > window.innerHeight - 8) top = Math.max(8, (rect && !noRect ? rect.top : window.innerHeight) - height - 6);
         panel.style.left = `${left}px`;
         panel.style.top = `${top}px`;
       }
@@ -734,6 +764,28 @@ export function installDocumentCollaboration(ctx, require) {
             event.stopPropagation();
             const action = button.dataset.act;
             if (action === 'jump') {
+              // Sheet annotations have no DOM marks: the anchor is a cell
+              // address like B15 (user 2026-12-05「定位按钮点了没用」). Drive
+              // the name box — typing an address there and pressing Enter
+              // selects that cell, which is FortuneSheet's own goto mechanism.
+              if (item.surface === 'sheet' || /^([A-Z]{1,3}\d+)/.test(item.quote || '')) {
+                const address = (item.quote || '').match(/[A-Za-z]{1,3}\d+(?::[A-Za-z]{1,3}\d+)?/)?.[0];
+                const panel = sheetPanel();
+                const nameBox = panel?.querySelector('.fortune-name-box input, .fortune-name-box [contenteditable], .fortune-name-box');
+                if (address && nameBox) {
+                  nameBox.focus();
+                  if ('value' in nameBox) nameBox.value = address;
+                  else nameBox.textContent = address;
+                  nameBox.dispatchEvent(new Event('input', { bubbles: true }));
+                  nameBox.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+                  nameBox.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+                  nameBox.blur();
+                } else {
+                  toast(address ? '未找到表格名称框，无法定位' : '该批注没有单元格地址');
+                }
+                row.classList.add('on');
+                return;
+              }
               const root = annotationRoot();
               const mark = root.querySelector(`[data-fdc-anno-id="${CSS.escape(item.id)}"]`);
               const pageEl = mark?.closest(ANNO_PAGE) || root.querySelector(`${ANNO_PAGE}[data-pdf-page="${item.page}"]`);
@@ -765,7 +817,10 @@ export function installDocumentCollaboration(ctx, require) {
           document.body.appendChild(annoPanel);
         }
         renderPanel(focusId);
-        const rect = anchor?.getBoundingClientRect?.();
+        // 统一位置（用户 2026-12-05）：所有格式的批注面板都开在工具栏「批注」
+        // 按钮正下方，不再跟随选区或落在窗口右缘遮住会话。
+        const toggle = anchor || document.querySelector('[data-fdc-anno-toggle]');
+        const rect = toggle?.getBoundingClientRect?.();
         placement(annoPanel, rect);
       }
       function sessionsService() {
@@ -828,8 +883,11 @@ export function installDocumentCollaboration(ctx, require) {
             if (disposed) return;
             const info = selectionInfo();
             if (!info) {
-              if (!annoEditor || annoEditor.hidden) annoPending = undefined;
-              hideBubble();
+              // Excel paints cells onto a canvas, so no text selection ever
+              // appears; fall back to the selection-frame bubble when the
+              // pointer landed inside a mounted workbook.
+              if (event.target instanceof Element && event.target.closest(ANNO_SHEET)) showSheetBubble(event);
+              else { if (!annoEditor || annoEditor.hidden) annoPending = undefined; hideBubble(); }
               return;
             }
             annoPending = info;
@@ -1065,6 +1123,7 @@ export function installDocumentCollaboration(ctx, require) {
         const state = model.session(id);
         const h = React.createElement;
         if (documentSeat) {
+          const sheet = !!sessionRootSheet();
           // The in-house Word editor carries its own annotation toolbar; showing the
           // PDF-layer toggle next to it duplicates the entry (user 2026-11-28).
           const wordEditorMounted = !!document.querySelector('[data-sidebar-right-session] .dvw-shell');
@@ -1079,11 +1138,16 @@ export function installDocumentCollaboration(ctx, require) {
           }
           const count = annotationCount();
           return h('div', { className:'fdc-control' },
-            h('button', { type:'button', title:'在文档里划线批注，汇总后一键交给 AI', 'data-fdc-anno-toggle':'',
+            h('button', { type:'button', title: sheet
+                ? '查看/添加这份表格的批注：批注锚定名称框里的单元格'
+                : '在文档里划线批注，汇总后一键交给 AI',
+              'data-fdc-anno-toggle':'',
               onClick:event => {
                 if (annoPanel && !annoPanel.hidden) { hidePanel(); return; }
                 openAnnotationPanel(undefined, event.currentTarget);
               } }, count ? `批注 ${count}` : '批注'),
+            sheet && h('button', { type:'button', title:'给当前单元格（或选区）写批注，汇总后与 Word、PDF 的批注一起提交给 AI',
+              onClick:() => addSheetAnnotation() }, '添加批注'),
             null);
         }
         const icon = h('svg', {width:14,height:14,viewBox:'0 0 16 16',fill:'none','aria-hidden':true},

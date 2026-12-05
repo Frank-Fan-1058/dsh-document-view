@@ -68,6 +68,32 @@ dragging.save();
 const afterDrag = new CollaborationState(dragStore);
 check('ratio committed on drag end', afterDrag.session('s1').ratio === 0.5);
 
+// A persisted autoEntered marker kept one historical manual-off suppressing
+// auto-entry forever (user 2026-12-05). The marker must stay per-run: restart
+// wipes it, so collaboration auto-enters again.
+const staleStore = memoryStorage();
+staleStore.setItem('dsh.document-view.v1', JSON.stringify({
+  auto: true, autoSource: 'user',
+  sessions: { s9: { enabled: false, ratio: 0.35, autoEntered: true } },
+}));
+const stale = new CollaborationState(staleStore);
+check('stale autoEntered does not survive restart', stale.autoEnter('s9') === true && stale.session('s9').enabled === true);
+// A manual off during this run still blocks a passive auto-enter…
+const manual = new CollaborationState(memoryStorage());
+manual.setAuto(true);
+manual.session('s2').enabled = true; manual.dirty.add('s2'); manual.save(); // currently on
+manual.toggle('s2', 'dsh-resource://file/session/s2/a.docx');               // user switches OFF
+check('manual off blocks passive auto-enter', manual.session('s2').enabled === false && manual.autoEnter('s2') === false);
+// …but a deliberate document open is a fresh intent and re-enables.
+manual.observe('s2', 'dsh-resource://file/session/s2/b.docx', true);
+check('deliberate document open re-enables after manual off', manual.session('s2').enabled === true);
+// A fresh session with documents appearing (0 -> N through observeCount) enters by itself.
+const fresh = new CollaborationState(memoryStorage());
+fresh.setAuto(true);
+fresh.observeCount('s3', 0);
+fresh.observeCount('s3', 1);
+check('first document auto-enters collaboration', fresh.session('s3').enabled === true);
+
 console.log('== annotations ==');
 check('decode session file address', decodeFilePath('dsh-resource://file/session/s1/docs/%E6%B5%8B%E8%AF%95.docx') === 'docs/测试.docx');
 check('decode absolute file address', decodeFilePath('dsh-resource://file/absolute/D:/docs/a.docx') === 'D:/docs/a.docx');
@@ -698,10 +724,13 @@ check('client.js includes annotation prompt formatter', client.includes('formatA
 check('client.js includes annotation marks', client.includes('fdc-anno-mark') && client.includes('AnnotationBook'));
 check('markdown previews are annotatable', client.includes("ANNO_HTML = '[data-document-markdown]") && client.includes("item.surface === 'html'"));
 // An Excel preview is a canvas grid: nothing to select, so the mark anchors on
-// the cell address the name box already shows, and submits through the same book.
+// the cell address the name box already shows, and submits through the same
+// book. The entry is the shared top-right「批注 / 添加批注」buttons — the old
+// formula-bar pill is gone (user 2026-12-05).
 check('excel previews are annotatable by cell', client.includes("ANNO_SHEET = '[data-excel-preview]")
   && client.includes("'.fortune-name-box'") && client.includes("'.fortune-fx-input'")
-  && client.includes("surface: 'sheet'") && client.includes('fdc-sheet-anno'));
+  && client.includes("surface: 'sheet'") && client.includes('addSheetAnnotation')
+  && !client.includes('fdc-sheet-anno'));
 check('a sheet mark carries no text range', client.includes('rects: info.range ? annotationPct(info.pageEl, info.range) : undefined'));
 check('annotation surface survives storage', client.includes("surface: raw.surface === 'html' ? 'html' : raw.surface === 'docx' ? 'docx' : 'pdf'") && client.includes("surface: info.surface"));
 // Word marks reuse the PDF/Markdown store, anchor by paragraph + offsets, print

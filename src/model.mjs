@@ -39,14 +39,16 @@ export class CollaborationState {
         this.sessions[id] = {
           enabled: value.enabled === true,
           ratio: clampRatio(value.ratio),
-          suppressed: typeof value.suppressed === 'string' ? value.suppressed : '',
-          autoEntered: value.autoEntered === true,
+          // autoEntered / suppressed are deliberately NOT restored: they mean
+          // "the user declined auto-entry during this run" (user 2026-12-05).
+          // Persisting them kept a single historical manual-off suppressing
+          // auto-entry forever, so collaboration looked stuck on off.
         };
       }
     } catch { /* Storage corruption must never block the shell. */ }
   }
   session(id) {
-    return this.sessions[id] ||= { enabled: false, ratio: 0.35, suppressed: '' };
+    return this.sessions[id] ||= { enabled: false, ratio: 0.35 };
   }
   // Merge with what other windows already saved: only the flags this window
   // changed override the stored value, so two windows on different sessions
@@ -76,8 +78,6 @@ export class CollaborationState {
         this.sessions[id] = {
           enabled: value.enabled === true,
           ratio: clampRatio(value.ratio),
-          suppressed: typeof value.suppressed === 'string' ? value.suppressed : '',
-          autoEntered: value.autoEntered === true,
         };
       }
       this.storage.setItem(STORAGE_KEY, JSON.stringify({ auto, ...(autoSource ? { autoSource } : {}), sessions }));
@@ -96,8 +96,6 @@ export class CollaborationState {
         sessions[id] = {
           enabled: value.enabled === true,
           ratio: clampRatio(value.ratio),
-          suppressed: typeof value.suppressed === 'string' ? value.suppressed : '',
-          autoEntered: value.autoEntered === true,
         };
       }
       for (const id of this.dirty) if (id !== 'auto') sessions[id] = this.session(id);
@@ -108,7 +106,6 @@ export class CollaborationState {
   toggle(id, address) {
     const session = this.session(id);
     session.enabled = !session.enabled;
-    session.suppressed = session.enabled ? '' : address || '';
     // A manual flip is the user's word for this session: switching it OFF also
     // stops the auto-enter above from flipping it back on at the next sync.
     if (!session.enabled) session.autoEntered = true;
@@ -117,23 +114,27 @@ export class CollaborationState {
   }
   observe(id, address, userGesture) {
     const session = this.session(id);
-    if (this.auto && userGesture && isDocument(address) && session.suppressed !== address && !session.enabled) {
+    // When auto mode is on, ANY deliberate open of a document (tab click, card
+    // click, resource link) is itself a request to collaborate — even after a
+    // previous manual off, a fresh open is a new intent (user 2026-12-05).
+    if (this.auto && userGesture && isDocument(address) && !session.enabled) {
       session.enabled = true;
-      session.suppressed = '';
+      session.autoEntered = true;
       this.dirty.add(id);
       this.save();
     }
   }
   // 「查看文档时自动进入协作模式」on + the AI just presented a document in the
   // conversation (a deliverable card / file mention appeared): enter
-  // collaboration by itself — nobody has clicked the file yet. Once per
-  // session: a manual off by the user stays off for the rest of the session.
+  // collaboration by itself — nobody has clicked the file yet. The one-shot
+  // marker is per RUN, not persisted (user 2026-12-05): a manual off during
+  // this run stays off until the next document intent, and a restart starts
+  // clean — it must not resurrect an old decline.
   autoEnter(id) {
     if (!this.auto || !id) return false;
     const session = this.session(id);
     if (session.enabled || session.autoEntered === true) return false;
     session.enabled = true;
-    session.suppressed = '';
     session.autoEntered = true;
     this.dirty.add(id);
     this.save();
@@ -148,16 +149,13 @@ export class CollaborationState {
       this.save();
       return;
     }
-    // 「查看文档时自动进入协作模式」on and the session's FIRST document just
-    // appeared (the AI wrote the file; nobody clicked it yet): enter
-    // collaboration by itself. Once per session — the user's manual off stays
-    // off for the rest of the session, and documents added to an already
-    // collaborating session change nothing.
-    if (previous === undefined && count > 0 && this.auto
+    // 「查看文档时自动进入协作模式」on and the session's documents just went
+    // from none to some (the AI wrote the file; nobody clicked it yet): enter
+    // collaboration by itself. The one-shot marker is per run — see autoEnter.
+    if (previous !== undefined && count > 0 && this.auto
       && !this.session(id).enabled && this.session(id).autoEntered !== true) {
       const session = this.session(id);
       session.enabled = true;
-      session.suppressed = '';
       session.autoEntered = true;
       this.dirty.add(id);
       this.save();
