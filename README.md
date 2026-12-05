@@ -14,7 +14,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-document-view?style=flat-square)](https://www.npmjs.com/package/dsh-document-view)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4c51bf?style=flat-square)](https://github.com/deepseek-ai/DeepSeek-Harness)
-[![零网络请求](https://img.shields.io/badge/network-zero-2e7d32?style=flat-square)](SECURITY.md)
+[![Zero network requests](https://img.shields.io/badge/network-zero-2e7d32?style=flat-square)](SECURITY.md)
 
 > ⭐ If this saves you a few round trips, star the repo — it helps other DeepSeek Harness users discover the plugin in marketplaces.
 
@@ -95,7 +95,7 @@ Select text in the Word / PDF / PowerPoint page and a small toolbar appears:
 
 The **Annotate N** button in the document toolbar opens the review list: jump to a mark, edit the comment, delete it. **Send to AI** turns the whole list into one structured message (file path, page, exact target text, surrounding context, request, working conventions) in the right-hand conversation. The agent edits the original file, and the native preview follows the disk change. Annotations are kept per file path in browser storage, so a refresh or restart keeps them.
 
-> Excel previews are an in-plugin canvas without a text layer, so they stay read-only in this version; you can still leave **cell-level review marks** on them (click a cell, then the 批注 button in the toolbar). **Word and Markdown are editable in place — see sections 7 and 8.**
+> Excel previews are an in-plugin canvas without a text layer, so they stay read-only in this version; you can still leave **cell-level review marks** on them (click a cell, then the Annotate button in the toolbar). **Word and Markdown are editable in place — see sections 7 and 8.**
 
 ### 3. See where the edit landed
 
