@@ -3318,6 +3318,11 @@ function createWordEditorBody(React, options) {
     // in the text model (nothing to delete inside it), so the key instead marks
     // the paragraph itself and a save removes its XML block.
     const deleted = useRef(new Set());
+    // Undo history: one snapshot per model change, taken BEFORE the change.
+    const history = useRef([]);
+    // Redo walks forward again: undo moves the popped snapshot here, and any
+    // new edit clears it (standard undo/redo semantics).
+    const redoStack = useRef([]);
     const dirtyRef = useRef(false);
     const scroll = useRef(null);
     const sheet = useRef(null);
@@ -3765,6 +3770,7 @@ function createWordEditorBody(React, options) {
       const draft = draftOf(paragraph, info.index);
       const next = patchSegments(draft.segments, info.start, info.end, patch);
       if (JSON.stringify(next) === JSON.stringify(draft.segments)) return;
+      pushHistory();
       draft.segments = next;
       draft.version += 1;
       pendingCaret.current = info.start === info.end
@@ -3778,10 +3784,69 @@ function createWordEditorBody(React, options) {
       applyPatch({ [key]: !current });
     }, [applyPatch]);
 
+    /** Snapshot the model before a change; undo walks this stack back. */
+    const pushHistory = useCallback(() => {
+      const snapshot = { drafts: new Map(), edited: new Set(edited.current), deleted: new Set(deleted.current), caret: caretRef.current };
+      for (const [index, draft] of drafts.current) {
+        snapshot.drafts.set(index, { segments: draft.segments.map(segment => ({ ...segment })), version: draft.version });
+      }
+      history.current.push(snapshot);
+      if (history.current.length > 100) history.current.shift();
+      redoStack.current = [];
+    }, []);
+
+    const undo = useCallback(() => {
+      const snapshot = history.current.pop();
+      if (snapshot === undefined) { setMessage('没有可撤销的操作'); return; }
+      drafts.current = snapshot.drafts;
+      edited.current = snapshot.edited;
+      deleted.current = snapshot.deleted;
+      if (snapshot.caret !== undefined && snapshot.caret.index !== undefined) {
+        pendingCaret.current = {
+          index: snapshot.caret.index,
+          start: snapshot.caret.start, end: snapshot.caret.end,
+          collapsed: snapshot.caret.start === snapshot.caret.end,
+        };
+        caretRef.current = snapshot.caret;
+      }
+      // Same remount path as restore(): a new loadId makes every editable node
+      // take its (restored) text again.
+      dirtyRef.current = snapshot.edited.size + snapshot.deleted.size > 0;
+      setDirty(dirtyRef.current);
+      refreshBadge();
+      setMessage('已撤销');
+      setState(current => ({ ...current, loadId: current.loadId + 1, paragraphs: current.paragraphs.slice() }));
+      redoStack.current.push(snapshot);
+    }, [refreshBadge]);
+
+    const redo = useCallback(() => {
+      const snapshot = redoStack.current.pop();
+      if (snapshot === undefined) { setMessage('没有可重做的操作'); return; }
+      drafts.current = snapshot.drafts;
+      edited.current = snapshot.edited;
+      deleted.current = snapshot.deleted;
+      if (snapshot.caret !== undefined && snapshot.caret.index !== undefined) {
+        pendingCaret.current = {
+          index: snapshot.caret.index,
+          start: snapshot.caret.start, end: snapshot.caret.end,
+          collapsed: snapshot.caret.start === snapshot.caret.end,
+        };
+        caretRef.current = snapshot.caret;
+      }
+      dirtyRef.current = snapshot.edited.size + snapshot.deleted.size > 0;
+      setDirty(dirtyRef.current);
+      refreshBadge();
+      setMessage('已重做');
+      setState(current => ({ ...current, loadId: current.loadId + 1, paragraphs: current.paragraphs.slice() }));
+      history.current.push(snapshot);
+    }, [refreshBadge]);
+
     const restore = useCallback(() => {
       drafts.current = new Map();
       edited.current = new Set();
       deleted.current = new Set();
+      history.current = [];
+      redoStack.current = [];
       dirtyRef.current = false;
       setDirty(false);
       setMessage('已还原');
@@ -3792,6 +3857,9 @@ function createWordEditorBody(React, options) {
 
     const save = useCallback(async () => {
       if (state.status !== 'ready') return;
+      // Keep the caret across the reload so Ctrl+S does not drop focus.
+      const savedCaret = caretRef.current;
+
       if (!target) { setMessage('这份文件没有会话，不能保存'); return; }
       if (state.blocked !== undefined) { setMessage('这个文档不保存：' + state.blocked); return; }
       const edits = [];
@@ -3834,6 +3902,8 @@ function createWordEditorBody(React, options) {
         drafts.current = new Map();
         edited.current = new Set();
         deleted.current = new Set();
+        history.current = [];
+        redoStack.current = [];
         dirtyRef.current = false;
         setDirty(false);
         if (editedBadge.current !== null) editedBadge.current.textContent = '已保存';
@@ -3848,6 +3918,18 @@ function createWordEditorBody(React, options) {
           page: reloaded.page,
           loadId: current.loadId + 1,
         }));
+        // Put the caret back where the user was editing: the reload rebuilt
+        // every node, so without this Ctrl+S always dropped focus out of the text.
+        if (savedCaret !== undefined && savedCaret.index !== undefined) {
+          const stillThere = reloaded.paragraphs[savedCaret.index];
+          if (stillThere !== undefined && stillThere.editable) {
+            const clamped = Math.min(savedCaret.start, stillThere.text.length);
+            pendingCaret.current = {
+              index: savedCaret.index, start: clamped, end: clamped, collapsed: true,
+            };
+            caretRef.current = { ...savedCaret, start: clamped, end: clamped };
+          }
+        }
         const formatted = edits.filter(edit => edit.runs !== undefined && edit.runs.some(run => run.overrides !== undefined)).length;
         setMessage('已保存 ' + new Date().toLocaleTimeString()
           + '（' + (edits.length - removed) + ' 段改动'
@@ -3864,6 +3946,17 @@ function createWordEditorBody(React, options) {
       if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
         event.preventDefault();
         void save();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && (event.key === 'z' || event.key === 'Z') && !event.shiftKey) {
+        event.preventDefault();
+        undo();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && ((event.key === 'y' || event.key === 'Y')
+        || ((event.key === 'z' || event.key === 'Z') && event.shiftKey))) {
+        event.preventDefault();
+        redo();
         return;
       }
       const info = caretRef.current;
@@ -3895,6 +3988,7 @@ function createWordEditorBody(React, options) {
         // caret as offset 0 against the paragraph element, which used to send
         // the caret to the start of the paragraph after every deletion.
         event.preventDefault();
+        pushHistory();
         const draft = draftOf(paragraph, index);
         const whole = draft.segments.reduce((length, segment) => length + segment.text.length, 0);
         const info = caretRef.current;
@@ -3904,6 +3998,7 @@ function createWordEditorBody(React, options) {
         const outcome = deleteText(draft.segments, start, end, event.key === 'Delete' ? 'delete' : 'backspace');
         const after = outcome.segments.map(segment => segment.text).join('');
         if (after === before) {
+          history.current.pop(); // the snapshot was taken before we knew nothing would change
           // Nothing inside this paragraph to delete. Backspace on an empty
           // paragraph (or with the caret at its start) removes the paragraph
           // itself; Delete with the caret at the end removes the next one.
@@ -3944,13 +4039,14 @@ function createWordEditorBody(React, options) {
         markEdited(paragraph, index, outcome.segments);
         setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
       }
-    }, [draftOf, markEdited, save, toggle, refreshBadge, paragraphs]);
+    }, [draftOf, markEdited, save, toggle, refreshBadge, paragraphs, undo, redo, pushHistory]);
 
     const onPaste = useCallback((paragraph, index) => event => {
       const clipboard = event.clipboardData;
       const text = clipboard === undefined || clipboard === null ? '' : clipboard.getData('text/plain');
       if (text === '') return;
       event.preventDefault();
+      pushHistory();
       const draft = draftOf(paragraph, index);
       const whole = draft.segments.map(segment => segment.text).join('');
       const info = caretRef.current;
@@ -3965,7 +4061,7 @@ function createWordEditorBody(React, options) {
       };
       markEdited(paragraph, index, next);
       setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
-    }, [draftOf, markEdited]);
+    }, [draftOf, markEdited, pushHistory]);
 
     // ---- Word marks -------------------------------------------------------
     // Same flow as the PDF annotations: select text, write the change you want,
@@ -4428,6 +4524,14 @@ function createWordEditorBody(React, options) {
             onClick: () => { void save(); }, title: 'Ctrl+S',
           }, dirty ? '保存 *' : '保存'),
           h('button', {
+            type: 'button', className: 'dvw-btn', disabled: !dirty || busy, onClick: undo,
+            title: 'Ctrl+Z',
+          }, '撤销'),
+          h('button', {
+            type: 'button', className: 'dvw-btn', disabled: !dirty || busy, onClick: redo,
+            title: 'Ctrl+Y',
+          }, '重做'),
+          h('button', {
             type: 'button', className: 'dvw-btn', disabled: !dirty || busy, onClick: restore,
           }, '还原')),
         h('span', { className: 'dvw-sep' }),
@@ -4498,13 +4602,29 @@ function createWordEditorBody(React, options) {
       h('div', { className: 'dvw-dock' },
         h('span', { className: 'dvw-msg dvw-grow' }, message),
         h('button', {
+          type: 'button', className: 'dvw-btn', disabled: fitWidth,
+          onClick: () => setZoom(value => Math.min(2, Math.max(0.3, Math.round((value - 0.1) * 100) / 100))),
+          title: '缩小（Ctrl+滚轮也可以）',
+        }, '−'),
+        h('button', {
           type: 'button', className: 'dvw-btn' + (fitWidth ? ' is-on' : ''),
-          onClick: () => setFitWidth(value => !value), title: '按面板宽度缩放页面',
-        }, fitWidth ? Math.round(zoom * 100) + '%' : '100%'),
+          onClick: () => setFitWidth(value => !value), title: '按面板宽度自动缩放；点击后可手动调节',
+        }, fitWidth ? Math.round(zoom * 100) + '%' : Math.round(zoom * 100) + '%'),
+        h('button', {
+          type: 'button', className: 'dvw-btn', disabled: fitWidth,
+          onClick: () => setZoom(value => Math.min(2, Math.max(0.3, Math.round((value + 0.1) * 100) / 100))),
+          title: '放大（Ctrl+滚轮也可以）',
+        }, '+'),
       ),
       ),
       state.blocked !== undefined ? h('div', { className: 'dvw-banner' }, state.blocked) : null,
-      h('div', { className: 'dvw-scroll', ref: scroll, onMouseUp: captureSelection },
+      h('div', { className: 'dvw-scroll', ref: scroll, onMouseUp: captureSelection,
+        onWheel: event => {
+          if (!event.ctrlKey && !event.metaKey) return;
+          event.preventDefault();
+          setFitWidth(false);
+          setZoom(value => Math.min(2, Math.max(0.3, Math.round((value + (event.deltaY < 0 ? 0.1 : -0.1)) * 100) / 100)));
+        } },
         h('div', { className: 'dvw-fit', style: fitStyle },
           h('div', { className: 'dvw-sheet', ref: sheet, style: sheetFitStyle },
             visiblePages.length === 0
