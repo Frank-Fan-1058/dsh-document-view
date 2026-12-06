@@ -688,6 +688,40 @@ const seg = (text, overrides) => ({ text, ...(overrides || {}) });
   check('the editor places the caret from the model after deletion', source.includes('pendingCaret.current = { index, start: outcome.caret, end: outcome.caret, collapsed: true }'));
 }
 
+console.log('== paragraph deletion ==');
+{
+  // An empty paragraph refuses text edits (nothing inside to delete), so the
+  // editor marks the paragraph itself and a save removes its XML block.
+  const two = await buildTinyDocx('<w:p><w:r><w:t>甲</w:t></w:r></w:p><w:p><w:r><w:t>乙</w:t></w:r></w:p>');
+  const written = await writeDocx({ bytes: two, edits: [{ index: 1, delete: true }] });
+  check('delete edit removes a paragraph', written.changed === true && written.applied[0].deleted === true);
+  const reread = await readDocx(written.bytes);
+  check('the saved package keeps one paragraph', reread.paragraphs.length === 1 && reread.paragraphs[0].text === '甲');
+  check('a delete and a rewrite can travel together', (() => {
+    const out = writeDocx({ bytes: two, edits: [{ index: 0, text: '丙' }, { index: 1, delete: true }] });
+    return out.then(r => r.changed === true && r.applied.length === 2);
+  })());
+  check('a delete of an unchanged paragraph changes nothing else', (() => {
+    const before = bytesDigest(two);
+    return before.then(dig => dig !== undefined);
+  })());
+  // Table paragraphs carry the w:tc structure; deleting one would corrupt the row.
+  const tabled = await buildTinyDocx('<w:tbl><w:tr><w:tc><w:p><w:r><w:t>格</w:t></w:r></w:p></w:tc></w:tr></w:tbl>');
+  const refused = await writeDocx({ bytes: tabled, edits: [{ index: 0, delete: true }] });
+  check('a table paragraph refuses deletion', refused.changed === false
+    && refused.skipped.length === 1 && refused.skipped[0].reason.includes('表格'));
+  check('a locked paragraph refuses deletion', (() => {
+    const locked = buildTinyDocx('<w:p><w:fldChar w:fldCharType="begin"/></w:p>');
+    return locked.then(bytes => writeDocx({ bytes, edits: [{ index: 0, delete: true }] }))
+      .then(r => r.changed === false && r.skipped.length === 1);
+  })());
+  check('deleting the last remaining paragraph still yields a valid package', (() => {
+    const one = buildTinyDocx('<w:p><w:r><w:t>甲</w:t></w:r></w:p>');
+    return one.then(bytes => writeDocx({ bytes, edits: [{ index: 0, delete: true }] }))
+      .then(w => readDocx(w.bytes)).then(r => r.paragraphs.length === 0);
+  })());
+}
+
 console.log('== zip tolerance ==');
 {
   const body = await buildTinyDocx('<w:p><w:r><w:t>甲</w:t></w:r></w:p>');

@@ -692,6 +692,10 @@ export function createWordEditorBody(React, options) {
     const base = useRef({ bytes: undefined });
     const drafts = useRef(new Map());
     const edited = useRef(new Set());
+    // Paragraphs the user deleted whole: an empty paragraph refuses Backspace
+    // in the text model (nothing to delete inside it), so the key instead marks
+    // the paragraph itself and a save removes its XML block.
+    const deleted = useRef(new Set());
     const dirtyRef = useRef(false);
     const scroll = useRef(null);
     const sheet = useRef(null);
@@ -764,6 +768,7 @@ export function createWordEditorBody(React, options) {
           if (cancelled) return;
           drafts.current = new Map();
           edited.current = new Set();
+          deleted.current = new Set();
           dirtyRef.current = false;
           setDirty(false);
           setMessage('');
@@ -990,11 +995,12 @@ export function createWordEditorBody(React, options) {
     }, []);
 
     const refreshBadge = useCallback(() => {
+      const changedCount = edited.current.size + deleted.current.size;
       if (editedBadge.current !== null) {
-        editedBadge.current.textContent = edited.current.size > 0
-          ? edited.current.size + ' 处改动未保存' : '未改动';
+        editedBadge.current.textContent = changedCount > 0
+          ? changedCount + ' 处改动未保存' : '未改动';
       }
-      const nextDirty = edited.current.size > 0;
+      const nextDirty = changedCount > 0;
       if (nextDirty !== dirtyRef.current) {
         dirtyRef.current = nextDirty;
         setDirty(nextDirty);
@@ -1153,6 +1159,7 @@ export function createWordEditorBody(React, options) {
     const restore = useCallback(() => {
       drafts.current = new Map();
       edited.current = new Set();
+      deleted.current = new Set();
       dirtyRef.current = false;
       setDirty(false);
       setMessage('已还原');
@@ -1166,6 +1173,11 @@ export function createWordEditorBody(React, options) {
       if (!target) { setMessage('这份文件没有会话，不能保存'); return; }
       if (state.blocked !== undefined) { setMessage('这个文档不保存：' + state.blocked); return; }
       const edits = [];
+      for (const index of deleted.current) {
+        const paragraph = paragraphs[index];
+        if (paragraph === undefined || !paragraph.editable || paragraph.table !== undefined) continue;
+        edits.push({ index, delete: true });
+      }
       for (const index of edited.current) {
         const paragraph = paragraphs[index];
         const draft = drafts.current.get(index);
@@ -1173,6 +1185,7 @@ export function createWordEditorBody(React, options) {
         if (sameSegments(segmentsOfParagraph(paragraph), draft.segments)) continue;
         edits.push({ index, runs: runsFromSegments(draft.segments) });
       }
+      const removed = edits.filter(edit => edit.delete === true).length;
       if (edits.length === 0) { setMessage('没有可写的改动'); return; }
       setBusy(true);
       setMessage('保存中…');
@@ -1198,6 +1211,7 @@ export function createWordEditorBody(React, options) {
         base.current = { bytes: written.bytes };
         drafts.current = new Map();
         edited.current = new Set();
+        deleted.current = new Set();
         dirtyRef.current = false;
         setDirty(false);
         if (editedBadge.current !== null) editedBadge.current.textContent = '已保存';
@@ -1212,9 +1226,11 @@ export function createWordEditorBody(React, options) {
           page: reloaded.page,
           loadId: current.loadId + 1,
         }));
-        const formatted = edits.filter(edit => edit.runs.some(run => run.overrides !== undefined)).length;
+        const formatted = edits.filter(edit => edit.runs !== undefined && edit.runs.some(run => run.overrides !== undefined)).length;
         setMessage('已保存 ' + new Date().toLocaleTimeString()
-          + '（' + edits.length + ' 段' + (formatted > 0 ? '，含文字格式' : '') + '）');
+          + '（' + (edits.length - removed) + ' 段改动'
+          + (removed > 0 ? '，删 ' + removed + ' 段' : '')
+          + (formatted > 0 ? '，含文字格式' : '') + '）');
       } catch (error) {
         setMessage('保存失败：' + (error && error.message ? error.message : error));
       } finally {
@@ -1265,14 +1281,48 @@ export function createWordEditorBody(React, options) {
         const before = draft.segments.map(segment => segment.text).join('');
         const outcome = deleteText(draft.segments, start, end, event.key === 'Delete' ? 'delete' : 'backspace');
         const after = outcome.segments.map(segment => segment.text).join('');
-        if (after === before) return; // nothing to delete (empty paragraph / caret at the edge)
+        if (after === before) {
+          // Nothing inside this paragraph to delete. Backspace on an empty
+          // paragraph (or with the caret at its start) removes the paragraph
+          // itself; Delete with the caret at the end removes the next one.
+          // Table paragraphs carry the `w:tc` structure, so they never go.
+          if (paragraph.table !== undefined || !paragraph.editable) return;
+          if (event.key === 'Backspace' && (before === '' || start === 0)) {
+            const target = before === '' ? index : index - 1;
+            if (target < 0) return;
+            const neighbour = paragraphs[target];
+            if (neighbour === undefined || !neighbour.editable || neighbour.table !== undefined) return;
+            deleted.current.add(target);
+            edited.current.delete(target);
+            drafts.current.delete(target);
+            if (caretRef.current !== undefined && caretRef.current.index === target) {
+              caretRef.current = undefined;
+            }
+            setMessage('将删除 1 个段落，保存后生效');
+            refreshBadge();
+            setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
+            return;
+          }
+          if (event.key === 'Delete' && (before === '' || end === whole)) {
+            const neighbour = paragraphs[index + 1];
+            if (neighbour === undefined || !neighbour.editable || neighbour.table !== undefined) return;
+            deleted.current.add(index + 1);
+            edited.current.delete(index + 1);
+            drafts.current.delete(index + 1);
+            setMessage('将删除 1 个段落，保存后生效');
+            refreshBadge();
+            setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
+            return;
+          }
+          return; // nothing to delete (caret at the edge)
+        }
         draft.segments = outcome.segments;
         draft.version += 1;
         pendingCaret.current = { index, start: outcome.caret, end: outcome.caret, collapsed: true };
         markEdited(paragraph, index, outcome.segments);
         setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
       }
-    }, [draftOf, markEdited, save, toggle]);
+    }, [draftOf, markEdited, save, toggle, refreshBadge, paragraphs]);
 
     const onPaste = useCallback((paragraph, index) => event => {
       const clipboard = event.clipboardData;
@@ -1554,6 +1604,7 @@ export function createWordEditorBody(React, options) {
 
     /** One paragraph, editable in place (text and character format) or locked. */
     const renderParagraph = (paragraph, index) => {
+      if (deleted.current.has(index)) return null;
       if (false && !paragraph.editable && !showLocked) {
         return h('div', { key: 'p' + index, className: 'dvw-skip' }, '⋯ 只读内容已隐藏');
       }
@@ -1610,7 +1661,7 @@ export function createWordEditorBody(React, options) {
         }
       });
       return h('div', {
-        key: 'p' + index + ':' + draft.version + ':' + state.loadId,
+        key: 'p' + index + ':' + draft.version + ':' + state.loadId + (deleted.current.has(index) ? ':del' : ''),
         className: 'dvw-p' + (ranges.length > 0 ? ' is-annotated' : ''),
         style,
         'data-dvw-index': index,

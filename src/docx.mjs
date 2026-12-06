@@ -1437,6 +1437,17 @@ export function applyParagraphEdits(xml, edits) {
       skipped.push({ index: edit.index, reason: paragraph.reason });
       continue;
     }
+    if (edit.delete === true) {
+      // Deleting a whole paragraph removes its XML block. Only an editable
+      // paragraph outside a table may go: a table cell's `w:p` carries the
+      // `w:tc` structure, and removing it would corrupt the row.
+      if (paragraph.table !== undefined) {
+        skipped.push({ index: edit.index, reason: '表格内的段落不能整段删除' });
+        continue;
+      }
+      pending.push({ paragraph, deleteParagraph: true });
+      continue;
+    }
     if (Array.isArray(edit.runs)) {
       pending.push({
         paragraph,
@@ -1463,6 +1474,11 @@ export function applyParagraphEdits(xml, edits) {
   let output = xml;
   for (const item of pending) {
     const { paragraph } = item;
+    if (item.deleteParagraph === true) {
+      output = output.slice(0, paragraph.start) + output.slice(paragraph.end);
+      applied.push({ index: paragraph.index, deleted: true });
+      continue;
+    }
     if (item.runs !== undefined) {
       const rewritten = rewriteParagraphRuns(xml, paragraph, item.runs);
       if (rewritten === undefined) continue;
