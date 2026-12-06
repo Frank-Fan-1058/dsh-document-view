@@ -766,7 +766,7 @@ check('excel previews are annotatable by cell', client.includes("ANNO_SHEET = '[
   && client.includes("surface: 'sheet'") && client.includes('addSheetAnnotation')
   && !client.includes('fdc-sheet-anno'));
 check('a sheet mark carries no text range', client.includes('rects: info.range ? annotationPct(info.pageEl, info.range) : undefined'));
-check('annotation surface survives storage', client.includes("surface: raw.surface === 'html' ? 'html' : raw.surface === 'docx' ? 'docx' : 'pdf'") && client.includes("surface: info.surface"));
+check('annotation surface survives storage', client.includes("surface: raw.surface === 'html' ? 'html' : raw.surface === 'docx' ? 'docx' : raw.surface === 'ppt' ? 'ppt' : 'pdf'") && client.includes("surface: info.surface"));
 // Word marks reuse the PDF/Markdown store, anchor by paragraph + offsets, print
 // 「第 N 段」, and submit through the same conversation channel. The margin chip is
 // a pseudo-element: nothing may be inserted into an editable paragraph.

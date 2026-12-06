@@ -549,7 +549,10 @@ export function installDocumentCollaboration(ctx, require) {
         if (!pageEl.contains(endEl)) return null;
         const quote = normalizeQuote(range.toString());
         if (!quote) return null;
-        return { range: range.cloneRange(), pageEl, surface, page: Number(pageEl.getAttribute('data-pdf-page')) || 1, quote };
+        // A .ppt/.pptx mounted in the host office preview is rendered as PDF
+        // pages too; distinguish it only so prompts say 第 N 页幻灯片.
+        const isSlide = pdfPage && /\.(?:ppt|pptx)$/i.test(annoPath || '');
+        return { range: range.cloneRange(), pageEl, surface: isSlide ? 'ppt' : surface, page: Number(pageEl.getAttribute('data-pdf-page')) || 1, quote };
       }
       function hideBubble() {
         if (annoBubble) annoBubble.hidden = true;
@@ -708,7 +711,7 @@ export function installDocumentCollaboration(ctx, require) {
           const head = document.createElement('div');
           head.className = 'fdc-anno-head';
           const title = document.createElement('b');
-          title.textContent = `#${numbers.get(item.id)} · ${item.surface === 'html' ? 'Markdown' : `第 ${item.page} 页`}`;
+          title.textContent = `#${numbers.get(item.id)} · ${item.surface === 'html' ? 'Markdown' : item.surface === 'ppt' ? `第 ${item.page} 页幻灯片` : `第 ${item.page} 页`}`;
           const kind = document.createElement('em');
           kind.textContent = item.type === 'delete' ? '删除' : '修改';
           const tools = document.createElement('span');

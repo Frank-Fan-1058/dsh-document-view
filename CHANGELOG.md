@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 未发布（PPT 批注 + 编辑器打磨）
+
+- **PPT 也能批注了**：.ppt/.pptx 在宿主 office 预览里本来就渲染成带文本层的 PDF 页，划选→批注/删除线→提交给 AI 的整条链路直接复用 PDF 批注体系；提示词措辞改为「第 N 页幻灯片」，AI 按页定位改 PPT。扫描版 PPT（无文本层）与 PDF 同样不支持划选。
+- 编辑器打磨（同批已装运行副本）：撤销/重做（Ctrl+Z / Ctrl+Y 或 Ctrl+Shift+Z，工具栏双按钮）、Ctrl+滚轮缩放与右下角手动缩放、保存后焦点恢复、空行删除、飞书快捷键（删除线 Ctrl+Shift+S、清格式 Ctrl+\）。
+
 ## 1.4.3（2026-12-05）
 
 - **Excel 选区浮窗批注**：点/框选单元格后，浮窗贴着选区框出现（锚定 FortuneSheet 的 `.luckysheet-cell-selected`），和 Word 划选一样顺手；批注仍锚在单元格地址上。

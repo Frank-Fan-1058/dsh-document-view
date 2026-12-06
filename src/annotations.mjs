@@ -128,7 +128,9 @@ export function formatAnnotationPrompt(file, items) {
       ? 'Markdown 文档'
       : item.surface === 'docx'
         ? `第 ${(Number(item.para) || 0) + 1} 段`
-        : `第 ${Number(item.page) || 1} 页`;
+        : item.surface === 'ppt'
+          ? `第 ${Number(item.page) || 1} 页幻灯片`
+          : `第 ${Number(item.page) || 1} 页`;
     const lines = [`第 ${index + 1} 条 · ${where} · ${isDelete ? '删除' : '修改'}`];
     lines.push(`- 目标（只${verb}「」内的字符）：「${target}」`);
     if (item.prefix) lines.push(`- 前文（仅定位，不要改）：…${normalizeQuote(item.prefix)}`);
@@ -147,7 +149,7 @@ export function formatAnnotationPrompt(file, items) {
     '3. 「删除」= 只移除目标字符。删掉后若留下多余的标点（如句首的逗号、重复的逗号），可以连同这一个多余标点一起删掉，并在回报里写明。',
     '4. 「修改」= 只替换目标字符，按意见改；意见没写新文字时做最小改动，不要改写整段。',
     '5. 引文来自转档 PDF，可能有断行、空格或标点差异（例：「7 天」对应原文「7天」）；按语义定位，同一处唯一对得上才改，找不到或多处都能对上就说明，不要猜。',
-    '6. 用工作区里的原文件逐条修改，其余内容一律不动；先改后说，每条用一行 `✅ 位置 · 目标：改了什么` 回报（位置写「第 X 页」「第 X 段」或「Markdown 文档」）；全部改完保存回原文件。',
+    '6. 用工作区里的原文件逐条修改，其余内容一律不动；先改后说，每条用一行 `✅ 位置 · 目标：改了什么` 回报（位置写「第 X 页」「第 X 页幻灯片」「第 X 段」或「Markdown 文档」）；全部改完保存回原文件。',
   ].join('\n');
 }
 
@@ -177,7 +179,7 @@ function sanitizeItem(raw, path) {
     ...raw,
     path: path || '',
     page: Math.max(1, Number(raw.page) || 1),
-    surface: raw.surface === 'html' ? 'html' : raw.surface === 'docx' ? 'docx' : 'pdf',
+    surface: raw.surface === 'html' ? 'html' : raw.surface === 'docx' ? 'docx' : raw.surface === 'ppt' ? 'ppt' : 'pdf',
     type: raw.type === 'delete' ? 'delete' : 'comment',
     quote: normalizeQuote(raw.quote),
     note: normalizeQuote(raw.note),
