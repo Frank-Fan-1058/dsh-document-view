@@ -1339,6 +1339,21 @@ export function createWordEditorBody(React, options) {
       }
       const info = caretRef.current;
       if (info === undefined || info.index !== index) return;
+      // Feishu-docs scheme (user 2026-12-06): strikethrough = Ctrl+Shift+S,
+      // clear formatting = Ctrl+\.
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && (event.key === 's' || event.key === 'S')) {
+        event.preventDefault();
+        applyPatch({ strike: info.run.strike !== true });
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && (event.key === '\\')) {
+        event.preventDefault();
+        applyPatch({
+          bold: false, italic: false, underline: false, strike: false,
+          size: null, color: null, highlight: null,
+        });
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && (event.key === 'b' || event.key === 'B')) {
         event.preventDefault();
         toggle('bold', info.run.bold === true);
