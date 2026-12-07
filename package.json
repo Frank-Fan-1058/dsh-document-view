@@ -1,7 +1,7 @@
 {
   "name": "dsh-document-view",
-  "version": "1.4.3",
-  "description": "Split document view for DeepSeek Harness: the document in the center, the chat on the right. Comment on the page and send the review to the AI, edit Markdown and Word text in place, and see every edit highlighted.",
+  "version": "1.4.4",
+  "description": "Read the document and keep the chat. A split view for DeepSeek Harness: mark up Word / PDF / PowerPoint pages and hand the whole review to the AI in one message, edit Markdown and Word text in place, and see every edit highlighted. No network requests, no bundled Office engine, MIT.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -41,7 +41,9 @@
     "bundle",
     "document",
     "document-view",
+    "document-review",
     "split-view",
+    "side-by-side",
     "layout",
     "ui",
     "office",
@@ -49,8 +51,16 @@
     "annotation",
     "annotations",
     "review",
+    "markup",
     "pdf",
     "docx",
+    "pptx",
+    "xlsx",
+    "markdown",
+    "markdown-editor",
+    "word-editor",
+    "in-place-editing",
+    "ai-review",
     "split-screen"
   ],
   "repository": {

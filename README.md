@@ -3,7 +3,7 @@
 
   <h1>dsh-document-view</h1>
 
-  <p><strong>Read the document. Keep the conversation. Mark it up.</strong><br />A split document view for DeepSeek Harness: the file stays in the center, your chat on the right. Comment on the page and send the review to the AI, edit Markdown and Word text in place, and see every edit highlighted.</p>
+  <p><strong>Read the document. Keep the conversation. Mark it up.</strong><br />A split document view for DeepSeek Harness: the file stays in the center, your chat on the right. Strike out or comment on Word / PDF / PowerPoint pages and hand the whole review to the AI in one message, edit Markdown and Word text in place, and see every edit highlighted in green.</p>
 
   <p>English · <a href="README.zh.md">简体中文 →</a></p>
 </div>
@@ -21,6 +21,13 @@
 ![Document view: the document in the center with annotation marks, the conversation on the right](docs/screenshots/01-overview.png)
 
 > Screenshots are **real captures**: the session sidebar and conversation are masked, and the document is a sample agreement with fictional parties and prices.
+
+**What you get**
+
+- **Mark up, don't retype.** Strike out or comment on the page, then send the whole review to the AI as one structured message.
+- **Watch the edit land.** Every replaced or deleted passage is re-anchored and highlighted in green once the file changes.
+- **Edit in place.** Markdown gets a WYSIWYG editor, Word opens as an editable page — both save straight back to disk.
+- **Stays out of the way.** No network requests, no bundled Office engine, no credentials; disable it and the native layout returns.
 
 <details>
 <summary>Table of contents</summary>
@@ -54,7 +61,7 @@ dsh plugin --profile web add dsh-document-view
 dsh1024 plugin --profile web add dsh-document-view
 ```
 
-Package: [npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view) (currently `1.4.2`). Enable it in the DSH plugin list and refresh the page. Other install options are in [Install](#install).
+Package: [npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view) (currently `1.4.4`). Enable it in the DSH plugin list and refresh the page. Other install options are in [Install](#install).
 
 ## The problem
 
@@ -72,6 +79,7 @@ Open a file in DSH and it takes over the right sidebar, pushing your conversatio
 ## Who it is for
 
 - Reading papers, reports, contracts or specs while asking the AI about them
+- Reviewing a document: mark what should go, say what should change, send it all in one message
 - Checking Excel / PowerPoint data and following up on a specific row or slide
 - Editing code or Markdown while getting AI review, without switching tabs
 - Using a large or multi-monitor setup and wanting document and chat side by side
@@ -142,9 +150,9 @@ The editor is [Milkdown](https://milkdown.dev) (Crepe, MIT), bundled with the pl
 A `.docx` opens as a **page**: the document's own paper size, margins and style table, with the text edited where it sits. **Ctrl/Cmd+S** (or **Save**) writes the file back.
 
 - **Click anywhere in a paragraph or a table cell and type.** The caret lands where you clicked, including a cell's padding. Typing does not rebuild the page.
-- **Undo.** The browser's own **Ctrl/Cmd+Z**, reliable only inside the paragraph you are typing in. To drop every edit and go back to the file on disk, use **Revert** in the toolbar.
-- **Character formatting.** Bold, italic, underline, strikethrough, **font**, size, colour, highlight, clear formatting (**Ctrl/Cmd+B / I / U**). Each property is written into that run's own `w:rPr`, so everything else Word declared there (font, language, spacing) survives.
-- **Fits the panel.** The page opens scaled to the panel width — 30% to 200%, so a wide panel zooms in instead of leaving margins; the zoom button returns it to 100%.
+- **Undo / redo.** **Ctrl/Cmd+Z** and **Ctrl/Cmd+Y** (or **Ctrl/Cmd+Shift+Z**) walk your own edit history across paragraphs, with matching buttons in the toolbar. To drop every edit and go back to the file on disk, use **Revert**.
+- **Character formatting.** Bold, italic, underline, strikethrough, **font**, size, colour, highlight, clear formatting (**Ctrl/Cmd+B / I / U**, strikethrough **Ctrl/Cmd+Shift+S**, clear formatting **Ctrl/Cmd+\\**). Each property is written into that run's own `w:rPr`, so everything else Word declared there (font, language, spacing) survives.
+- **Fits the panel.** The page opens scaled to the panel width — 30% to 200%, so a wide panel zooms in instead of leaving margins; **Ctrl/Cmd + mouse wheel** zooms in steps and the zoom button returns it to 100%.
 - **It is an approximation.** Fonts, sizes, spacing, indents, alignment and table structure follow the document; pages are not re-broken and columns are not recomputed. Use the rendered preview for real pagination.
 - **Edits are visible.** Edited paragraphs carry a pale highlight and a left bar, the footer counts unsaved changes, and **Revert** restores the file's own text.
 - **Read-only paragraphs are shown in place.** A paragraph holding an image, a field, a tab, a line break, a comment or revision mark, or a text box is dimmed and badged (hover for the reason).
@@ -234,11 +242,11 @@ node scripts/verify.mjs
 
 **What if a DSH upgrade breaks it?** It disables itself safely and the page stays usable. Open an [Issue](https://github.com/Frank-Fan-1058/dsh-document-view/issues) with your DSH version.
 
-**Which file types are supported?** Whatever the host supports natively — Markdown, PDF, Word, Excel, PowerPoint, local HTML, etc. The plugin adds no format restrictions.
+**Which file types are supported?** Whatever the host supports natively — Markdown, PDF, Word, Excel, PowerPoint, local HTML, etc. The plugin adds no format restrictions. Annotation works on Word, PDF and PowerPoint pages (and on Excel cells); in-place editing works on Markdown and Word.
 
 ## Roadmap
 
-Shipped: v1.0.0 first third-party installable release, v1.1.0 bilingual docs and safe-deactivation fallback, v1.1.1 npm trusted publishing, v1.2.0 page annotations and edit highlighting, v1.3.x Markdown and Word editing in place, v1.4.0 SuperDoc removed, Word cells click-to-edit; v1.4.1 narrow-panel toolbar fix, v1.4.2 cell-level review marks on Excel previews.
+Shipped: v1.0.0 first third-party installable release, v1.1.0 bilingual docs and safe-deactivation fallback, v1.1.1 npm trusted publishing, v1.2.0 page annotations and edit highlighting, v1.3.x Markdown and Word editing in place, v1.4.0 SuperDoc removed, Word cells click-to-edit; v1.4.1 narrow-panel toolbar fix, v1.4.2 cell-level review marks on Excel previews, v1.4.3 annotation panel placement and Excel cell jump, v1.4.4 PowerPoint annotations, undo/redo, zoom and Feishu-style shortcuts.
 
 Already listed: npm package, 1024 Store / awesome catalog (PR #942 merged), and the GitHub `dsh-plugin` topic. Next (feedback-driven): follow up on the dsh-market catalog PR review; re-verify after new DSH releases; add more locales and layout presets. See [ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
 

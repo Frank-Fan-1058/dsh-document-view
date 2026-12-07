@@ -3,7 +3,7 @@
 
   <h1>dsh-document-view</h1>
 
-  <p><strong>边看文档，边聊 AI，边改文件。</strong><br />文档居中、会话在右。在页面上划删除线或写批注，汇总后一件件交给 AI 改；Markdown 与 Word 的文字可以直接就地改，改完的位置标绿。</p>
+  <p><strong>边看文档，边聊 AI，边改文件。</strong><br />文档居中、会话在右。在 Word / PDF / PPT 页面上划删除线或写批注，汇总后一条消息交给 AI 改；Markdown 与 Word 的文字可以直接就地改，改完的位置自动标绿。</p>
 
   <p>简体中文 · <a href="README.md">English →</a></p>
 </div>
@@ -21,6 +21,13 @@
 ![文档视图：中间是文档，右侧是当前会话](docs/screenshots/01-overview.png)
 
 > 以上为**真实界面截图**：会话栏与对话内容已打码，文档为示例协议（主体与价格均为虚构）。
+
+**你能得到什么**
+
+- **划线批注，不用重打一遍**：在页面上划删除线、写批注，整批汇总成一条结构化消息交给 AI。
+- **改完看得见**：文件一改，被替换或被删掉的文字自动重新定位并标绿。
+- **就地编辑**：Markdown 是所见即所得编辑器，Word 打开成可编辑的页面，都直接写回磁盘。
+- **不添乱**：不发网络请求、不打包 Office 引擎、不存凭据；停用即恢复原生布局。
 
 <details>
 <summary>目录</summary>
@@ -54,7 +61,7 @@ dsh plugin --profile web add dsh-document-view
 dsh1024 plugin --profile web add dsh-document-view
 ```
 
-包地址：[npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view)（当前 `1.4.2`）。装完在 DSH 插件列表启用、刷新页面即可。其它装法见 [安装](#安装)。
+包地址：[npm / dsh-document-view](https://www.npmjs.com/package/dsh-document-view)（当前 `1.4.4`）。装完在 DSH 插件列表启用、刷新页面即可。其它装法见 [安装](#安装)。
 
 ## 为什么需要它
 
@@ -72,6 +79,7 @@ dsh1024 plugin --profile web add dsh-document-view
 ## 适合谁
 
 - 读论文、报告、合同、需求文档时，想让 AI 边看边解释
+- 审文档：划出该删的、写清该改的，一次性整批交给 AI
 - 对着 Excel / PPT 核对数据，随时追问某一行、某一页
 - 一边改代码或 Markdown，一边让 AI 评审，不想来回切标签
 - 用大屏或多显示器，希望文档和对话各占一块
@@ -142,9 +150,9 @@ PDF、Word、Excel、PPT 与**本地 HTML 文件**的渲染、转换与预览，
 `.docx` 打开成**页面**：纸张、页边距与样式表都取自文档自身，文字就在原位改。改完按 **Ctrl/Cmd+S**（或点「保存」）写回磁盘。
 
 - **段落和表格单元格，点哪改哪**：光标落在你点的位置，格子里的空白处也算；打字不会让整页重排。
-- **撤销**：用浏览器原生的 **Ctrl/Cmd+Z**，只对光标所在这一段可靠；要整篇回到磁盘上的文字，点工具栏的「还原」。
-- **字符格式可以直接改**：加粗、斜体、下划线、删除线、**字体**、字号、颜色、高亮、清格式（**Ctrl/Cmd+B / I / U**）。属性只写进对应 run 的 `w:rPr`，Word 原先写的其它属性（字体、语言、字距）原样保留。
-- **按面板宽度铺满**：默认缩放到面板宽度，范围 30%–200%——面板更宽就放大，不会留两条空白边；点缩放按钮回到 100%。
+- **撤销 / 重做**：**Ctrl/Cmd+Z** 与 **Ctrl/Cmd+Y**（或 **Ctrl/Cmd+Shift+Z**）按你自己的编辑历史跨段落回退与前进，工具栏有对应按钮。要整篇回到磁盘上的文字，点「还原」。
+- **字符格式可以直接改**：加粗、斜体、下划线、删除线、**字体**、字号、颜色、高亮、清格式（**Ctrl/Cmd+B / I / U**，删除线 **Ctrl/Cmd+Shift+S**，清格式 **Ctrl/Cmd+\\**）。属性只写进对应 run 的 `w:rPr`，Word 原先写的其它属性（字体、语言、字距）原样保留。
+- **按面板宽度铺满**：默认缩放到面板宽度，范围 30%–200%——面板更宽就放大，不会留两条空白边；**Ctrl/Cmd + 滚轮**逐级缩放，点缩放按钮回到 100%。
 - **这是一层近似排版**：字体、字号、段距、缩进、对齐与表格结构跟文档一致；不重排分页、不重算换行与分栏。要看真实分页请用渲染预览。
 - **改过的地方看得见**：编辑过的段落带浅黄底与左侧色条，页脚显示未保存的改动数，点「还原」回到磁盘上的文字。
 - **只读段落在原位标出**：含图片、域代码、制表符、换行符、批注或修订标记、文本框的段落灰显并挂徽标（悬停看原因）。
@@ -234,11 +242,11 @@ node scripts/verify.mjs
 
 **升级 DSH 后失效了怎么办？** 插件会安全地自动停用（页面照常可用）。请提 [Issue](https://github.com/Frank-Fan-1058/dsh-document-view/issues) 并附上 DSH 版本，维护者按 [升级复核清单](docs/COMPATIBILITY.md#升级复核清单) 适配。
 
-**支持哪些文件类型？** 宿主原生支持什么就支持什么：Markdown、PDF、Word、Excel、PPT、本地 HTML 等，本插件不做格式限制。
+**支持哪些文件类型？** 宿主原生支持什么就支持什么：Markdown、PDF、Word、Excel、PPT、本地 HTML 等，本插件不做格式限制。批注支持 Word / PDF / PPT 页面（以及 Excel 单元格）；就地编辑支持 Markdown 与 Word。
 
 ## 路线图
 
-已发布：v1.0.0 首个第三方可安装版本、v1.1.0 双语文档与安全兜底、v1.1.1 npm trusted publishing、v1.2.0 文档批注与改动高亮、v1.3.x Markdown 与 Word 就地编辑、v1.4.0 移除 SuperDoc、Word 单元格点哪改哪；v1.4.1 窄面板工具栏修复、v1.4.2 Excel 单元格批注。
+已发布：v1.0.0 首个第三方可安装版本、v1.1.0 双语文档与安全兜底、v1.1.1 npm trusted publishing、v1.2.0 文档批注与改动高亮、v1.3.x Markdown 与 Word 就地编辑、v1.4.0 移除 SuperDoc、Word 单元格点哪改哪；v1.4.1 窄面板工具栏修复、v1.4.2 Excel 单元格批注、v1.4.3 批注面板位置统一与 Excel 定位、v1.4.4 PPT 批注、撤销/重做、缩放与飞书快捷键。
 
 已收录：npm 包、1024 Store / awesome 目录（PR #942 已合并）、GitHub `dsh-plugin` topic。接下来（按反馈排期）：跟进 dsh-market 目录 PR 审核；DSH 新版本发布后按升级复核清单重验；视反馈补充更多语言与布局预设。完整清单见 [ROADMAP.md](ROADMAP.md)，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
