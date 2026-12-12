@@ -2826,7 +2826,9 @@ function ensureWordEditorStyles() {
     '.dvw-p.is-locked .dvw-marked { background:#ffe9a8; }',
     '.dvw-p[data-anno]::after { content:attr(data-anno); position:absolute; left:-18px; top:2px;',
     ' min-width:12px; padding:0 3px; border-radius:7px; background:#f0a020; color:#fff;',
-    ' font-size:9px; line-height:13px; text-align:center; user-select:none; }',
+    // `text-indent` is inherited: a hanging/first-line indent on the paragraph
+    // would otherwise shift this glyph out of the pill (white on white).
+    ' font-size:9px; line-height:13px; text-align:center; text-indent:0; user-select:none; }',
     // The selection bubble floats over the page at the selection, exactly like
     // the PDF annotations. It is positioned against the panel root (see
     // `floatingStyle`) rather than the viewport: an ancestor with a CSS
@@ -2840,7 +2842,14 @@ function ensureWordEditorStyles() {
     ' box-shadow:0 8px 24px #0000002b, 0 0 0 1px #00000012; }',
     '.dvw-anno-float { top:0; right:0; }',
     '.dvw-anno.is-float { position:absolute; top:auto; right:auto; z-index:30; }',
-    '.dvw-anno-head { display:flex; align-items:center; gap:6px; font-weight:600; }',
+    '.dvw-anno-head { display:flex; align-items:center; gap:6px; font-weight:600; padding-right:22px; }',
+    // The close control is pinned to the panel's top-right corner and stays a
+    // bare icon: the host stylesheet gives bare <button> a visible frame.
+    '.dvw-anno-close { position:absolute; top:6px; right:6px; z-index:1; flex:none; width:20px; height:20px; margin:0; padding:0;',
+    ' display:inline-flex; align-items:center; justify-content:center; border:0 !important; border-radius:5px;',
+    ' background:transparent !important; box-shadow:none; outline:none; appearance:none;',
+    ' color:var(--dsw-alias-label-tertiary,#64748b); font-size:15px; line-height:1; cursor:pointer; }',
+    '.dvw-anno-close:hover { background:#00000012 !important; color:inherit; }',
     '.dvw-anno-chip { flex:none; border-radius:8px; padding:0 7px; background:#f0a020; color:#fff; font-size:10px; line-height:16px; }',
     '.dvw-anno-chip.is-del { background:#c0392b; }',
     '.dvw-anno-quote { max-height:44px; overflow:auto; padding:4px 6px; border-radius:6px;',
@@ -4660,6 +4669,12 @@ function createWordEditorBody(React, options) {
       // The marks list panel now floats at the panel's top-right corner; the
       // entry button lives in the tab header (collaboration layer) like PDF.
       markPanel ? h('div', { className: 'dvw-anno dvw-anno-float' },
+        h('div', { className: 'dvw-anno-head' },
+          h('span', null, '文档批注 · ' + marks.length + ' 条'),
+          h('button', {
+            type: 'button', className: 'dvw-anno-close', title: '关闭批注面板', 'aria-label': '关闭批注面板',
+            onClick: () => setMarkPanel(false),
+          }, '×')),
         marks.length === 0
           ? h('div', { className: 'dvw-anno-quote' }, '还没有批注：选中文字后点「批注」。')
           : h('div', { className: 'dvw-anno-list' }, marks.map((item, position) => h('div', {
