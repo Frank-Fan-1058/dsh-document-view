@@ -176,3 +176,10 @@
 - 给 git 显式加代理（`-c http.proxy=http://127.0.0.1:7890`）后，Windows 默认的 schannel TLS 后端会报 `failed to receive handshake`；改 `GIT_SSL_BACKEND=openssl` 即可正常 fetch/push。
 - 完整可用组合：`GIT_SSL_BACKEND=openssl git -c http.proxy=http://127.0.0.1:7890 <cmd>`。
 
+## v1.5.0 适配 DSH 0.3.0（2026-12-13）
+
+- **根因**（用户报「打开 Word 默认变 PDF 展示模式」）：0.3.0 客户端模块系统改为按 `dsh.client.inject` 声明注入服务；1.4.4 只声明 `platform: 'web'` → 插件拿到空服务上下文 → `ctx.inject(['slots','documentPreviews'])` 的守卫静默返回 → Word/Markdown 编辑器不注册 → `.docx` 落回宿主内置 office 渲染（DOCX→PDF）。取证：宿主 `manifest.plugins` 里本插件 `inject: []`（对照 better-sidebar 5 项、chat 14 项）；`@deepseek-ai/dsh-client-ui-sidebar-documentpreview` 模块源码 `ctx.reflect.provide('documentPreviews', previews)` 证明该服务由声明包提供而非宿主默认注入。
+- **修复**：`package.json` 的 `dsh.client` 补 `inject: ["@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-ui-sidebar-documentpreview", "@deepseek-ai/dsh-api-session-controller"]`；`dsh.engines.dsh` 收紧为 `>=0.3.0-rc.1 <0.4.0-0`；`AGENTS.md` 旧规则（「不要加 inject」）已按 0.3.0 契约改写；`docs/COMPATIBILITY.md` 更新基线与踩坑记录。
+- **同版附带**：Word「删」徽章白色字形被段落 `text-indent` 继承切出胶囊（`.dvw-p[data-anno]::after` 加 `text-indent: 0`）；Word 批注面板右上角加 `×` 关闭按钮（带标题行「文档批注 · N 条」）。
+- **实测**：测试实例重启后宿主 manifest 中本插件 `inject` 三项生效、0 console 错误；用户主实例确认 Word 恢复「可编辑人机双写」默认。`dvw-*` 段落探针、批注面板、面板关闭、布局均通过。
+- **发版**：tag `v1.5.0` 推 GitHub → Actions OIDC trusted publishing 自动发 npm（无令牌）。

@@ -4,10 +4,10 @@
 
 | 项目 | 值 | 依据 |
 | --- | --- | --- |
-| 运行中的 DSH | `0.2.2-rc.5` | `dsh -V` 与本机安装包 |
-| 插件版本 | `1.2.4`（1.3.0 待发） | `package.json` |
+| 运行中的 DSH | `0.3.0-rc.1` | `dsh -V` 与本机安装包 |
+| 插件版本 | `1.5.0` | `package.json` |
 | Node.js | >= 20（仅构建时） | `engines.node` |
-| 宿主要求 | `>=0.2.2-rc.3` | `dsh.engines.dsh` |
+| 宿主要求 | `>=0.3.0-rc.1 <0.4.0-0` | `dsh.engines.dsh` |
 
 本插件就是在上述版本上开发并实际运行的，因此**与当前安装版本兼容**。DSH 内置插件清单里 `ui-sidebar-right`、`ui-sidebar-documentpreview`、`office-kit`、`ui-conversation` 等条目均存在，与本插件依赖的宿主能力一致。HTML 预览依赖宿主 `iframe[data-html-preview]` 标记（当前版本存在）；布局通过地址后缀与 DOM 双重判定，任一命中即生效。批注依赖宿主 PDF 预览的文字层（`data-pdf-page` / `data-pdf-text` / `data-document-zoom-surface`），文字层缺失时批注静默不生效，阅读与布局不受影响。
 
@@ -22,6 +22,23 @@
   - `sidebar.right.tab.document.actions`
 - `sidebarRight` — `mounted`（`getSnapshot` / `subscribe`）、`openTabs`（`getSnapshot` / `subscribe`）、`isExpanded()`、`active()`
 - `sessions`（提交批注时按需读取，不参与激活检查）— `list.getSnapshot().byId`、`scope(sessionId).get('conversation').send(text)`
+
+**0.3.0 起的服务声明（v1.5.0 踩坑记录）**
+
+DSH 0.3.0 的客户端模块系统改为**按声明注入**：宿主启动时从每个插件 `package.json` 的 `dsh.client.inject` 读取服务包列表，只为插件装配声明的服务。未声明时插件拿到**空服务上下文**——`ctx.inject(['slots', 'documentPreviews'], …)` 的回调收到的 scope 里两个服务都是 `undefined`，本插件的守卫会静默返回，Word/Markdown 编辑器不注册，`.docx` 落回宿主内置 office 渲染（DOCX→PDF，表现为「打开 Word 是 PDF 展示模式」）。v1.5.0 起声明：
+
+```json
+"client": {
+  "platform": "web",
+  "inject": [
+    "@deepseek-ai/dsh-client-ui-slots",
+    "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
+    "@deepseek-ai/dsh-api-session-controller"
+  ]
+}
+```
+
+三行分别提供 `slots`、`documentPreviews`（由 `@deepseek-ai/dsh-client-ui-sidebar-documentpreview` 的模块 `ctx.reflect.provide('documentPreviews', …)` 提供）、`sessions`。0.2.x 宿主不读 `inject` 字段（服务全量注入），声明不影响旧行为。
 
 **Host 服务（`index.js`，通过 `ctx.inject` 注入）**
 
@@ -55,7 +72,7 @@
 
 ## 宿主要求怎么声明
 
-写在 `package.json` 的 `dsh.engines.dsh`，当前为 `>=0.2.2-rc.3`；上游已到 `0.2.2-rc.5`，本版在该版本上完整复核。
+写在 `package.json` 的 `dsh.engines.dsh`，当前为 `>=0.3.0-rc.1 <0.4.0-0`；本版在 `0.3.0-rc.1` 上完整复核（含 `dsh.client.inject` 服务声明契约）。
 
 - 采用**下界**而非 `^` 或精确值：本插件的失效方式是「自动停用 + 页面照常可用」，不会拖垮宿主，所以新版本 DSH 不该被这个字段挡住。
 - 这条声明的作用是：低于验证基线时由宿主直接拒绝安装并提示 `incompatible-version`，而不是装上去才发现不生效。

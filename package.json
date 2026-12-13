@@ -1,6 +1,6 @@
 {
   "name": "dsh-document-view",
-  "version": "1.4.4",
+  "version": "1.5.0",
   "description": "Read the document and keep the chat. A split view for DeepSeek Harness: mark up Word / PDF / PowerPoint pages and hand the whole review to the AI in one message, edit Markdown and Word text in place, and see every edit highlighted. No network requests, no bundled Office engine, MIT.",
   "type": "module",
   "main": "index.js",
@@ -77,14 +77,19 @@
     "@milkdown/kit": "^7.23.0"
   },
   "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web"
-    },
+ "bundle": {
+  "patch": "./cordis.patch.yml"
+ },
+ "client": {
+  "platform": "web",
+  "inject": [
+   "@deepseek-ai/dsh-client-ui-slots",
+   "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
+   "@deepseek-ai/dsh-api-session-controller"
+  ]
+ },
     "engines": {
-      "dsh": ">=0.2.2-rc.3"
+      "dsh": ">=0.3.0-rc.1 <0.4.0-0"
     }
   },
   "devDependencies": {
