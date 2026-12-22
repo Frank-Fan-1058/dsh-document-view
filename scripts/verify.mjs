@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CollaborationState, solveColumns, isDocument } from '../src/model.mjs';
+import { nativeSheetRange, toggleWordPreviewMarks } from '../src/collaboration.mjs';
 import { AnnotationBook, clipQuote, decodeFilePath, formatAnnotationPrompt, locateChangedSpan, locateQuoteLoose, normalizeQuote, relativeToWorkspace } from '../src/annotations.mjs';
 import { decodeMarkdown, isMarkdownPath, parseFileTarget, MARKDOWN_SAVE_ROUTE } from '../src/editor.mjs';
 import { DOCX_EDITOR_ID, DOCX_EXTENSIONS, DOCX_MAX_BYTES, DOCX_SAVE_ROUTE, bytesDigest, crc32, isDocxPath, isZipPackage, parseStylesXml, readDocx, readPageSetup, resolveFormat, saveDocxBytes, scanParagraphs, writeDocx } from '../src/docx.mjs';
@@ -16,6 +17,22 @@ const check = (name, cond) => {
   console.log(`${cond ? '  PASS' : '  FAIL'}  ${name}`);
   if (!cond) failures++;
 };
+
+{
+  const left = new EventTarget(), right = new EventTarget();
+  const opened = [];
+  left.addEventListener('dsh-document-view:toggle-marks', () => opened.push('left'));
+  right.addEventListener('dsh-document-view:toggle-marks', () => opened.push('right'));
+  const button = (renderer, editor) => ({ closest: selector => selector === '[data-document-preview]' ? {
+    getAttribute: key => key === 'data-document-preview' ? renderer : null,
+    querySelector: key => key === '[data-textpreview-body] .dvw-shell' ? editor : null,
+  } : null });
+  const rightHandled = toggleWordPreviewMarks(button(DOCX_EDITOR_ID, right));
+  const pdfHandled = toggleWordPreviewMarks(button('builtin/pdf', left));
+  const loadingHandled = toggleWordPreviewMarks(button(DOCX_EDITOR_ID, null));
+  check('Word split toolbar targets its own editor even for the same document', rightHandled && opened.join() === 'right');
+  check('PDF fallback is not routed into a Word editor and loading Word never falls through', !pdfHandled && loadingHandled && opened.length === 1);
+}
 
 console.log('== model ==');
 check('isDocument accepts dsh-resource://file/', isDocument('dsh-resource://file/a.md'));
@@ -762,11 +779,33 @@ check('markdown previews are annotatable', client.includes("ANNO_HTML = '[data-d
 // book. The entry is the shared top-right「批注 / 添加批注」buttons — the old
 // formula-bar pill is gone (user 2026-12-05).
 check('excel previews are annotatable by cell', client.includes("ANNO_SHEET = '[data-excel-preview]")
-  && client.includes("'.fortune-name-box'") && client.includes("'.fortune-fx-input'")
+  && client.includes('.fortune-name-box input') && client.includes("'.fortune-fx-input'")
   && client.includes("surface: 'sheet'") && client.includes('addSheetAnnotation')
   && !client.includes('fdc-sheet-anno'));
 check('a sheet mark carries no text range', client.includes('rects: info.range ? annotationPct(info.pageEl, info.range) : undefined'));
-check('annotation surface survives storage', client.includes("surface: raw.surface === 'html' ? 'html' : raw.surface === 'docx' ? 'docx' : raw.surface === 'ppt' ? 'ppt' : 'pdf'") && client.includes("surface: info.surface"));
+{
+  const rect = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+  const headers = [
+    { label: 'B', rect: rect(80, 0, 120, 20) }, { label: 'C', rect: rect(120, 0, 200, 20) },
+    { label: '15', rect: rect(0, 60, 30, 79) }, { label: '16', rect: rect(0, 79, 30, 110) },
+  ];
+  check('native Excel maps a single selected cell', nativeSheetRange(rect(80, 60, 120, 79), headers) === 'B15');
+  check('native Excel maps a range with unequal cell sizes', nativeSheetRange(rect(80, 60, 200, 110), headers) === 'B15:C16');
+  check('native Excel does not guess missing or ambiguous headers', nativeSheetRange(rect(40, 60, 120, 79), headers) === '' &&
+    nativeSheetRange(rect(80, 60, 120, 79), [...headers, { label: 'D', rect: headers[0].rect }]) === '');
+  const storage = memoryStorage();
+  const sheetBook = new AnnotationBook(storage);
+  sheetBook.add('test.xlsx', { surface: 'sheet', sheetName: '预算', sheetRange: 'B15:C16', quote: '预算 · B15:C16', note: '核对金额' });
+  const [mark] = new AnnotationBook(storage).items('test.xlsx');
+  check('Excel sheet, range and name survive reload', mark?.surface === 'sheet' && mark.sheetRange === 'B15:C16' && mark.sheetName === '预算');
+  const prompt = formatAnnotationPrompt('test.xlsx', [mark]);
+  check('Excel handoff keeps the sheet and range and asks for a disk reread', prompt.includes('预算 · B15:C16') && prompt.includes('目标单元格') && prompt.includes('从磁盘重新读取') && !prompt.includes('第 1 页'));
+  const legacy = memoryStorage({ 'dsh.document-view.annotations.v2/test.xlsx/old': JSON.stringify({
+    id: 'old', surface: 'pdf', quote: 'C7 · 120', note: '核对金额',
+  }) });
+  const [old] = new AnnotationBook(legacy).items('test.xlsx');
+  check('legacy Excel marks stored as PDF recover their address', old?.surface === 'sheet' && old.sheetRange === 'C7');
+}
 // Word marks reuse the PDF/Markdown store, anchor by paragraph + offsets, print
 // 「第 N 段」, and submit through the same conversation channel. The margin chip is
 // a pseudo-element: nothing may be inserted into an editable paragraph.

@@ -7,6 +7,14 @@
 - `main` 同时是本机使用版本与线上发布版本：日常先在本机改进并体验，确认后再生成本次发布的 CHANGELOG 并推送；不维护第二套本机代码。
 - 本机与旧原型 `frank-document-collaboration` 的 localStorage 键不同，切换后协作开关与分栏比例会回到默认值。
 
+## 2026-12-22 · v1.5.1
+
+- DSH 0.3.0-rc.4 的原生 Excel 预览不再使用 FortuneSheet 名称框。批注现在尝试用原生选区和可见行列标题定位，无法确认地址时不猜；保留旧浏览器预览入口，并恢复旧批注的 Excel 类型。原生预览的「定位」只提示地址，不自动跳转。
+- 批注提交明确要求 AI 先从磁盘重读原文件，发现冲突不覆盖。这是任务提示，不是强制写入保护，也不覆盖普通聊天中的任意写入路径。
+- `scripts/build.mjs` 和 `scripts/verify.mjs` 已通过，构建产物与本机加载副本一致；原生 Excel 界面端到端操作未验证。
+- Word 分栏批注按钮按当前预览实例打开面板，不再向整个会话广播。原生 PPTX 增加「页级批注」，保存前复核当前页；PDF 预览仍支持文字批注。原生页级批注没有文字选区，定位只提示页码。
+- Word 分栏路由、PPTX 页码识别和批注回归已通过，客户端已同步本机；真实界面端到端仍待验证。
+
 - 2026-12-01：**移除 SuperDoc 集成**（用户：「自研的 word 编辑好了，可以停掉 superdoc 的引入了，备份起来，不要在代码里面」）。
   - 删除：`src/superdoc-editor.mjs`、`src/superdoc-assets.mjs`、`index.js` 的只读路由注入、`scripts/build.mjs` 的拼接与注册开关、`scripts/verify.mjs` 的 `== superdoc editor ==` 整段（19 条断言）、`package.json` 的 `superdoc` 依赖、README/NOTICE/COMPATIBILITY 里的 SuperDoc 说明、`locale/*.json` 的描述句。
   - 备份（不入包、不入 git）：`归档/superdoc-集成-20261201/`，含两个源码文件、被删片段、移除前文档快照与 6 步恢复流程（最后含该集成的提交 `3518a0f`）。

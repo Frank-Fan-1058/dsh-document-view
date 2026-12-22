@@ -736,17 +736,17 @@ export function createWordEditorBody(React, options) {
     // The marks entry lives in the tab header (top-right), rendered by the
     // collaboration layer for consistency with the PDF flow (user 2026-11-28):
     // this component only keeps the panel; the header button talks to us via
-    // window CustomEvents so neither module needs the other's internals.
+    // a DOM event addressed to this editor root, not to the whole session.
     useEffect(() => {
-      const onToggle = event => {
-        // Only respond to the button of THIS tab's session (bug-hunt finding 2).
-        if (event?.detail?.sessionId !== undefined && event.detail.sessionId !== target.sessionId) return;
+      const editor = root.current;
+      if (!editor) return;
+      const onToggle = () => {
         setMarkPanel(value => !value);
         refreshMarks();
       };
-      window.addEventListener('dsh-document-view:toggle-marks', onToggle);
-      return () => window.removeEventListener('dsh-document-view:toggle-marks', onToggle);
-    }, [refreshMarks, target.sessionId]);
+      editor.addEventListener('dsh-document-view:toggle-marks', onToggle);
+      return () => editor.removeEventListener('dsh-document-view:toggle-marks', onToggle);
+    });
     useEffect(() => {
       const broadcast = value => window.dispatchEvent(new CustomEvent('dsh-document-view:marks', { detail: { count: value } }));
       broadcast(marks.length);
