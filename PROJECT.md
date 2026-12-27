@@ -7,6 +7,13 @@
 - `main` 同时是本机使用版本与线上发布版本：日常先在本机改进并体验，确认后再生成本次发布的 CHANGELOG 并推送；不维护第二套本机代码。
 - 本机与旧原型 `frank-document-collaboration` 的 localStorage 键不同，切换后协作开关与分栏比例会回到默认值。
 
+## 2026-12-27 · v1.6.0
+
+- 适配 DSH `0.4.0-rc.1`：无需改代码即加载（`plugin_manager` 报 `fiberPhase: active`），宿主要求 `>=0.3.0-rc.1 <0.5.0-0`；`docs/COMPATIBILITY.md` 基线同步到 0.4.0-rc.1 / 插件 1.6.0。
+- Word 暗色纸面（用户：「应该也要适配暗色主题」「纸张要跟暗色：深底浅字」）：`.dvw-page` 在暗色下转 `#1c1f24` + 浅字；文档自带颜色重映射——深色字按 WCAG 亮度提亮并保留色相（`paperColorFor`），淡色单元格底色压进暗纸区间（`paperFillFor`），底纹高亮保持原色并把字压深（`HIGHLIGHT_INK`）。主题判定链：`documentElement`/`body`/`#root`/`[class*="_frame"]` 依次读 `--dsw-alias-bg-base`、`--dsw-alias-bg-layer-1`、`--dsw-specific-sidebar-fill` → 读不到退回 `prefers-color-scheme`；订阅媒体查询 + 属性 MutationObserver + 2s 轮询，最后一个编辑器卸载即整组停掉（`subscribeDarkPaper` 引用计数）。
+- 合并 2026-12-25 起未发版的四项 Word 修复（图片可见、IME 组合态、单元格边距/垂直对齐、表样式模板底色）与 Markdown 独立页签，一起发版。
+- 客户端改动要刷页面才生效：暗色纸面的视觉验收待用户刷新 `http://127.0.0.1:54919` 后确认；`build` 7080 行、`verify` 235 项全绿、7 个回归测试全过、运行副本 client.js 哈希与构建产物一致。
+
 ## 2026-12-22 · v1.5.1
 
 - DSH 0.3.0-rc.4 的原生 Excel 预览不再使用 FortuneSheet 名称框。批注现在尝试用原生选区和可见行列标题定位，无法确认地址时不猜；保留旧浏览器预览入口，并恢复旧批注的 Excel 类型。原生预览的「定位」只提示地址，不自动跳转。
@@ -30,6 +37,16 @@
 
 ## 当前状态
 
+- **2026-12-25 · 用户文档丢图事件排查与修复（非插件 bug）**：用户发现《养老社区合作谈判策略-迭代稿》图 5–11 只显示「只读」无图。排查：当天 09:58 备份 18 图完好，10:57「桌面版覆盖」产物仅剩 5 张引用（13 个空壳 `<a:blip/>` 丢 `r:embed` + 媒体被清），并有生成器伤痕（`xml:space` 属性泄漏进正文）；插件保存是原地 splice `w:t`，无责。修复：按 `wp:docPr id` 从备份合并 13 张 PNG 进当前版文本，生成修复版经 `临时\verify-docx-images.mjs` 验证 18/18 可渲染，用户验收后已替换原名（坏版归档为 `归档\…(桌面版覆盖后丢图版-20261225).docx`）。交接档案见 mnemon 项目档案【交接】dsh-document-view 用户文档图片丢失排查与修复。
+
+- **2026-12-25 · Word 图片可见（过程迭代，未发版）**：用户反馈「编辑器不能识别图片文件，显示只读」。根因：含 `w:drawing`/`w:pict` 的段落被 RUN_BARRIERS 整段锁定，锁定分支只渲染文字，「只读」徽标后图片完全不可见。改动（段落仍锁定不可编辑，避免改坏 drawing 结构，但图片改为可见）：`src/docx.mjs` 扫描器记录 drawing 字节区间，提取 rel/尺寸（DrawingML EMU、VML pt×12700）/descr，新增 `parseDocumentRels` 解析 `word/_rels/document.xml.rels`，`readDocx` 把 png/jpg/jpeg/gif/bmp/webp/svg 媒体解析成 data URL 注入段落；`src/docx-editor.mjs` 锁定段渲染 `<img class="dvw-image">`（按 EMU→px 缩放）；新测试 `scripts/word-images.test.mjs`，verify 加 3 项检查。VML 正则用 `[ \t]*` 而非 `\s*`（verify 的「无本地路径」检查会误报 `字母:\` 序列）。build 6840 行，全部测试通过，verify 全绿，运行副本硬链接哈希一致。**待用户 GUI 验收**；emf/wmf 等浏览器不支持的格式仍不显示。
+- **2026-12-25 · 三项修复（表格模板底色/单元格布局/中文输入法）+ 图片任务开工**：见上一轮记录；IME 已由用户在 GUI 实测确认（「单元格打字已经恢复」）。
+
+- 2026-12-25（**代码已落盘，待 GUI 验收，未提交未发版**）：三项 Word 体验修复。
+  - 拼音重复写入：Word 编辑器加组合态守卫，拼音预编辑不再写进草稿，跨段落渲染与原生合成信号均有回归（`scripts/word-ime.test.mjs`）。
+  - 单元格边距：`docx.mjs` 解析 `w:tblCellMar`/`w:tcMar` 与垂直对齐并按边距排版（`scripts/word-cell-layout.test.mjs`）。
+  - 表格模板底色：解析 `styles.xml` 表样式（`w:tblStylePr` wholeTable/firstRow/隔行带，含 basedOn 链）、`w:tblLook` 开关与主题色 tint/shade，单元格无直接底色时按样式回退（`scripts/word-style-fill.test.mjs`）。
+  - 校验：build+verify 全绿（`client.js` 6742 行），5 个测试文件 7 项全过，运行副本哈希一致；真实输入法打字等 GUI 实测未做，验收后再走 1.5.2 发版（CHANGELOG + commit + tag）。
 - 2026-11-27（**代码已落盘，待刷新验收**）：Word 页面视图加**批注与提交给 AI**（对齐 PDF 的批注流程，用户要求「针对 word 编辑，加上之前在 PDF 里面的批注和提交功能」）。
   - 用法：正文里选中一段文字 → 工具条「批注」（写意见）或「标删」（标记删除）→ 段落左侧出现编号小标、正文淡黄底；「批注 N」打开面板（定位 / 删除 / 清空 / 提交给 AI）。
   - 锚点：条目存 `surface:'docx'` + `para` + `start`/`end` + `quote`/`prefix`/`suffix`；提交前用 `locateQuoteLoose` / `locateChangedSpan` 重新定位漂移的锚点。

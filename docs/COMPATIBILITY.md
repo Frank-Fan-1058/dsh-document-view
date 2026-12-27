@@ -4,10 +4,12 @@
 
 | 项目 | 值 | 依据 |
 | --- | --- | --- |
-| 运行中的 DSH | `0.3.0-rc.1` | `dsh -V` 与本机安装包 |
-| 插件版本 | `1.5.0` | `package.json` |
+| 运行中的 DSH | `0.4.0-rc.1` | `dsh -V` 与本机安装包 |
+| 插件版本 | `1.6.0` | `package.json` |
 | Node.js | >= 20（仅构建时） | `engines.node` |
-| 宿主要求 | `>=0.3.0-rc.1 <0.4.0-0` | `dsh.engines.dsh` |
+| 宿主要求 | `>=0.3.0-rc.1 <0.5.0-0` | `dsh.engines.dsh` |
+
+**0.4.0 复核（2026-12-27，v1.6.0）**：宿主升到 `0.4.0-rc.1` 后本插件无需改代码即可加载——`plugin_manager` 显示本插件 `fiberPhase: active`，`documentPreviews.register` 与 `slots.register` 都在同一会话内生效。0.4.0 让 `ctx.on` 的事件选项变为必填，本插件只用 `ctx.inject` / `ctx.effect` / `scoped.slots.*`，不受影响；宿主要求同步放宽为 `>=0.3.0-rc.1 <0.5.0-0`。Word 页面另跟进宿主主题（暗色纸面），读的是主题 token `--dsw-alias-bg-base` 等，token 一个都读不到时退回 `prefers-color-scheme`。
 
 本插件就是在上述版本上开发并实际运行的，因此**与当前安装版本兼容**。DSH 内置插件清单里 `ui-sidebar-right`、`ui-sidebar-documentpreview`、`office-kit`、`ui-conversation` 等条目均存在，与本插件依赖的宿主能力一致。HTML 预览依赖宿主 `iframe[data-html-preview]` 标记（当前版本存在）；布局通过地址后缀与 DOM 双重判定，任一命中即生效。批注依赖宿主 PDF 预览的文字层（`data-pdf-page` / `data-pdf-text` / `data-document-zoom-surface`），文字层缺失时批注静默不生效，阅读与布局不受影响。
 

@@ -310,7 +310,7 @@ export function createMarkdownEditorBody(React) {
 
     const toolbar = h('div', { style: bar },
       h('button', {
-        type: 'button', style: button, disabled: busy,
+        type: 'button', className: 'dvw-btn', disabled: busy || !dirty,
         onClick: () => { void save(); },
         title: 'Ctrl+S',
       }, dirty ? '保存 *' : '保存'),
@@ -378,6 +378,158 @@ export function installMarkdownEditor(ctx, require) {
     scoped.effect(() => scoped.slots.inject('sidebar.right.tab.document', () => scoped.slots.register(
       { name: 'sidebar.right.tab.document', key: MARKDOWN_EDITOR_ID },
       createMarkdownEditorBody(React),
+    )));
+  });
+}
+
+/** Registry identity of the native sidebar tab claim; also its body slot key. */
+export const MARKDOWN_TAB_ID = 'dsh-document-view/markdown-tab';
+
+/** The native tab kind the claim registers; unique across the right Sidebar. */
+export const MARKDOWN_TAB_KIND = 'dsh-document-view/markdown';
+
+/** App-relative form of the Host read route the pane body self-loads through. */
+export const MARKDOWN_READ_ROUTE = 'api/dsh-document-view/readBytes';
+
+/** File-address suffixes the native tab claims (mirrors {@link MARKDOWN_EXTENSIONS}). */
+export const MARKDOWN_TAB_PATTERNS = [
+  'dsh-resource://file/*.md',
+  'dsh-resource://file/*.markdown',
+];
+
+/**
+ * The file-name part of one file address, for the tab chip title.
+ * @param address - a `dsh-resource://file/…` address.
+ * @returns the last path segment, or undefined for a foreign address.
+ */
+export function markdownFileTitle(address) {
+  const parsed = parseFileTarget(address);
+  if (!parsed) return undefined;
+  const segments = parsed.path.split('/').filter(segment => segment !== '');
+  return segments.length === 0 ? undefined : segments[segments.length - 1];
+}
+
+/**
+ * Read one workspace file's bytes through the Host's read route.
+ * @param request - Session, path, and an optional abort signal.
+ * @returns the bytes, digest, and version the Host reports; throws on any refusal.
+ */
+export async function fetchMarkdownBytes({ sessionId, path, signal }) {
+  const query = new URLSearchParams({ sessionId, path });
+  const response = await fetch(MARKDOWN_READ_ROUTE + '?' + query.toString(), {
+    credentials: 'same-origin',
+    ...(signal ? { signal } : {}),
+  });
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = undefined;
+  }
+  if (!response.ok || !payload || payload.ok !== true) {
+    const reason = (payload && payload.error) || ('HTTP ' + response.status);
+    throw new Error(String(reason));
+  }
+  return { bytes: payload.bytes, digest: payload.digest, version: payload.version };
+}
+
+/**
+ * Build the pane body for the native tab claim: a self-loading wrapper around
+ * the document body. The document-tab flow has the Host push bytes through the
+ * document owner; a standalone tab has no owner, so this wrapper reads the
+ * file itself through {@link fetchMarkdownBytes} and hands the existing editor
+ * body the same `content` + `resourceAddress` props it gets there — saving,
+ * modes, and limits stay one implementation.
+ * @param React - the `react` module handed to this bundle.
+ * @returns the component registered under {@link MARKDOWN_TAB_ID}.
+ */
+export function createMarkdownPaneBody(React) {
+  const { useEffect, useMemo, useState } = React;
+  const h = React.createElement;
+  const EditorBody = createMarkdownEditorBody(React);
+  const notice = { padding: '10px 14px', fontSize: 12, color: 'var(--dsw-alias-label-tertiary,#8a8f98)' };
+  const retry = {
+    font: 'inherit', fontSize: 12, lineHeight: '20px', padding: '2px 10px', borderRadius: 6,
+    marginLeft: 8, cursor: 'pointer',
+    border: '1px solid var(--dsw-alias-border-l3,#d5d5d5)', background: 'transparent', color: 'inherit',
+  };
+
+  return function MarkdownPaneBody(props) {
+    // The host hands every pane body a `useTabInfo` hook; the address (and with
+    // it Session + path) is the tab's contentId, not a navigation param.
+    const info = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined;
+    const resourceAddress = info ? info.tab.contentId : props.resourceAddress;
+    const target = useMemo(() => parseFileTarget(resourceAddress), [resourceAddress]);
+    const [bytes, setBytes] = useState(undefined); // undefined = loading, null = failed
+    const [error, setError] = useState('');
+    const [nonce, setNonce] = useState(0);
+
+    useEffect(() => {
+      if (!target) return undefined;
+      const controller = new AbortController();
+      let alive = true;
+      setBytes(undefined);
+      setError('');
+      fetchMarkdownBytes({ sessionId: target.sessionId, path: target.path, signal: controller.signal })
+        .then(result => { if (alive) setBytes(result.bytes); })
+        .catch(loadError => {
+          if (!alive || controller.signal.aborted) return;
+          setError('读取失败：' + (loadError && loadError.message ? loadError.message : loadError));
+          setBytes(null);
+        });
+      return () => { alive = false; controller.abort(); };
+      // `nonce` re-runs the load on the retry button; the digest is irrelevant.
+    }, [target ? target.sessionId : '', target ? target.path : '', nonce]);
+
+    if (!target) {
+      return h('div', { style: notice }, '这个地址不是会话文件，编辑器未打开。');
+    }
+    if (error) {
+      return h('div', { style: notice }, error,
+        h('button', { type: 'button', style: retry, onClick: () => setNonce(nonce + 1) }, '重试'));
+    }
+    if (bytes === undefined) {
+      return h('div', { style: notice }, '正在读取文件…');
+    }
+    return h(EditorBody, { content: { kind: 'bytes', data: bytes }, resourceAddress });
+  };
+}
+
+/**
+ * Claim `.md`/`.markdown` file addresses as a native right-Sidebar tab type.
+ *
+ * The document-tab flow only wins files the chat or a delivered artifact opens;
+ * a file opened from a Sidebar's own file tree goes through the native tab
+ * registry, where an `extension`-band catch-all (e.g. dsh-better-sidebar's
+ * editor at `dsh-resource://file/**`) outranks the `fallback` text preview —
+ * and would swallow markdown before this plugin's document-tab renderer is
+ * ever consulted. Registering a MORE SPECIFIC pattern at the same band wins on
+ * matched-pattern length, so the markdown editor owns its files with or
+ * without any other plugin installed; other file trees hand the address over
+ * through the registry's own ranking (`candidates()[0]`, not this plugin).
+ * @param ctx - the client context.
+ * @param require - the module loader's require, used for the host React copy.
+ */
+export function installMarkdownTabClaim(ctx, require) {
+  if (typeof window === 'undefined') return;
+  // Wait for the tab-type registry: a declaration-triggered callback can run
+  // before the host provides the service, and ctx.inject re-runs on appearance.
+  ctx.inject(['slots', 'sidebarRightTabs'], scoped => {
+    if (!scoped.slots || typeof scoped.slots.register !== 'function') return;
+    if (!scoped.sidebarRightTabs || typeof scoped.sidebarRightTabs.register !== 'function') return;
+    const React = require('react');
+    scoped.effect(() => scoped.sidebarRightTabs.register({
+      id: MARKDOWN_TAB_ID,
+      kind: MARKDOWN_TAB_KIND,
+      multiple: true,
+      keepMounted: true,
+      patterns: MARKDOWN_TAB_PATTERNS,
+      priority: 'extension',
+      title: address => markdownFileTitle(address) ?? 'Markdown',
+    }));
+    scoped.effect(() => scoped.slots.inject('sidebar.right.pane.tab', () => scoped.slots.register(
+      { name: 'sidebar.right.pane.tab', key: MARKDOWN_TAB_ID },
+      createMarkdownPaneBody(React),
     )));
   });
 }

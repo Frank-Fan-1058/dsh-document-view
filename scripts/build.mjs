@@ -39,6 +39,11 @@ ${browser}
         console.warn('[dsh-document-view] markdown editor disabled safely after activation error:', error);
       }
       try {
+        installMarkdownTabClaim(ctx, require);
+      } catch (error) {
+        console.warn('[dsh-document-view] markdown tab claim disabled safely after activation error:', error);
+      }
+      try {
         installWordEditor(ctx, require);
       } catch (error) {
         console.warn('[dsh-document-view] word editor disabled safely after activation error:', error);

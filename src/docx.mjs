@@ -31,6 +31,7 @@ export const DOCX_MAX_BYTES = 16 * 1024 * 1024;
 const DOCUMENT_PART = 'word/document.xml';
 const STYLES_PART = 'word/styles.xml';
 const THEME_PART = 'word/theme/theme1.xml';
+const RELS_PART = 'word/_rels/document.xml.rels';
 
 /** Element that turns a package into a macro-enabled document we must not rewrite. */
 const MACRO_PART = 'word/vbaProject.bin';
@@ -528,9 +529,61 @@ function lineHeightOf(open, size) {
   return Math.round((points / fontPoints) * 1000) / 1000;
 }
 
-export function parseStylesXml(xml) {
+function shading(tag, palette) {
+  if (attrValue(tag, 'w:val') === 'nil') return 'transparent';
+  const slot = attrValue(tag, 'w:themeFill');
+  const aliases = { dark1: 'dk1', light1: 'lt1', dark2: 'dk2', light2: 'lt2', text1: 'dk1', background1: 'lt1', text2: 'dk2', background2: 'lt2' };
+  const theme = palette?.get(aliases[slot] ?? slot);
+  const shade = attrValue(tag, 'w:themeFillShade'), tint = attrValue(tag, 'w:themeFillTint');
+  if (theme && /^[\da-f]{2}$/i.test(shade ?? tint ?? '')) {
+    // Word changes HSL luminance, preserving hue and saturation.
+    const rgb = theme.match(/../g).map(n => parseInt(n, 16) / 255);
+    const light = (Math.min(...rgb) + Math.max(...rgb)) / 2;
+    const factor = parseInt(shade ?? tint, 16) / 255;
+    const next = shade !== undefined ? light * factor : 1 - (1 - light) * factor;
+    const radius = Math.min(light, 1 - light);
+    const scale = radius ? Math.min(next, 1 - next) / radius : 0;
+    return '#' + rgb.map(v => Math.round((next + (v - light) * scale) * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
+  }
+  const hex = theme ?? attrValue(tag, 'w:fill');
+  return hex === 'auto' ? 'transparent' : /^[\da-f]{6}$/i.test(hex ?? '') ? '#' + hex : undefined;
+}
+
+export function tablePalette(xml) {
+  const palette = new Map();
+  const scheme = bodyOf(xml, 'a:clrScheme') ?? '';
+  for (const slot of ['dk1','lt1','dk2','lt2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink']) {
+    const tag = (bodyOf(scheme, 'a:' + slot) ?? '').match(/<a:(?:srgbClr|sysClr)\b[^>]*>/)?.[0] ?? '';
+    const hex = attrValue(tag, tag.startsWith('<a:sysClr') ? 'lastClr' : 'val');
+    if (/^[\da-f]{6}$/i.test(hex ?? '')) palette.set(slot, hex);
+  }
+  return palette;
+}
+
+function tableStyle(body, palette) {
+  const rules = {};
+  function fill(scope) {
+    for (const prop of ['w:tcPr', 'w:tblPr']) {
+      const tag = (bodyOf(scope, prop) ?? '').match(/<w:shd\b[^>]*>/)?.[0];
+      if (tag) return shading(tag, palette);
+    }
+  }
+  const base = body.replace(/<w:tblStylePr\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:tblStylePr>)/g, (_, attrs, inner) => {
+    const type = attrValue('<w:tblStylePr' + attrs + '>', 'w:type');
+    const color = fill(inner ?? '');
+    if (['wholeTable','firstRow','band1Horz','band2Horz'].includes(type) && color !== undefined) rules[type] = color;
+    return '';
+  });
+  const whole = fill(base);
+  if (whole !== undefined) rules.wholeTable ??= whole;
+  const size = Number(valOf(bodyOf(base, 'w:tblPr') ?? '', 'w:tblStyleRowBandSize'));
+  if (Number.isSafeInteger(size) && size > 0) rules.size = size;
+  return { basedOn: valOf(base, 'w:basedOn'), rules };
+}
+
+export function parseStylesXml(xml, palette) {
   const styles = new Map();
-  const result = { styles, defaults: undefined };
+  const result = { styles, defaults: undefined, tableStyles: new Map() };
   if (typeof xml !== 'string' || xml === '') return result;
   const docDefaults = bodyOf(xml, 'w:docDefaults');
   if (docDefaults !== undefined) {
@@ -561,9 +614,13 @@ export function parseStylesXml(xml) {
     if (selfClosing) continue;
     const type = attrValue(open, 'w:type');
     const id = attrValue(open, 'w:styleId');
-    if (type !== 'paragraph' || id === undefined) continue;
-    const close = xml.indexOf('</w:style', end);
+    if (!['paragraph','table'].includes(type) || id === undefined) continue;
+    const close = xml.indexOf('</w:style>', end);
     const body = xml.slice(end, close === -1 ? xml.length : close);
+    if (type === 'table') {
+      result.tableStyles.set(id, tableStyle(body, palette));
+      continue;
+    }
     const entry = { basedOn: valOf(body, 'w:basedOn') ?? valOf(body, 'w:link') };
     const name = valOf(body, 'w:name');
     if (name !== undefined) entry.name = name;
@@ -1050,10 +1107,11 @@ function segmentChanged(segment, group) {
   return Object.keys(overrides).length > 0;
 }
 
-export function scanParagraphs(xml) {
+export function scanParagraphs(xml, tableStyles, palette) {
   const paragraphs = [];
   const frames = [];
   const tables = [];
+  const ancestors = [];
   let textBoxDepth = 0;
 
   /** Where the paragraph sits, so the editor can rebuild the table grid. */
@@ -1069,9 +1127,12 @@ export function scanParagraphs(xml) {
       /** How many grid columns this cell covers (`w:gridSpan`). */
       span: table.span,
       /** The cell width the document states (`w:tcW`), in twips. */
+      layout: { ...table.defaultLayout, ...table.cellLayout },
       width: table.width,
       /** `w:tblBorders` verbatim: Word's own lines, not a neutral guess. */
       borders: table.borders,
+      fill: table.cellFill ?? table.tableFill ?? (table.first && table.row === 1 ? table.rules.firstRow : undefined)
+        ?? (!table.noBands && table.row > Number(table.first) ? table.rules[Math.floor((table.row - 1 - Number(table.first)) / (table.rules.size ?? 1)) % 2 ? 'band2Horz' : 'band1Horz'] : undefined) ?? table.rules.wholeTable,
     };
   };
   for (let index = 0; index < xml.length; index += 1) {
@@ -1098,12 +1159,50 @@ export function scanParagraphs(xml) {
     const closing = xml[index + 1] === '/';
     const { end, selfClosing } = endOfTag(xml, index);
     const name = closing ? tagName(xml, index + 1, end) : tagName(xml, index, end);
+    const parent = ancestors[ancestors.length - 1];
+    if (!closing && tables.length) {
+      const table = tables[tables.length - 1];
+      if (name === 'w:tc') table.cellLayout = {};
+      if (parent === 'w:tcPr' && name === 'w:vAlign') {
+        const alignment = attrValue(xml.slice(index, end), 'w:val');
+        if (['top', 'center', 'bottom'].includes(alignment)) table.cellLayout.verticalAlign = alignment === 'center' ? 'middle' : alignment;
+      }
+      if ((parent === 'w:tblCellMar' || parent === 'w:tcMar') && /^w:(top|bottom|left|right|start|end)$/.test(name)) {
+        const tag = xml.slice(index, end);
+        const unit = attrValue(tag, 'w:type') ?? 'dxa';
+        const width = unit === 'nil' ? '0' : attrValue(tag, 'w:w');
+        if ((unit === 'dxa' || unit === 'nil') && /^\d+$/.test(width ?? '')) {
+          const layout = parent === 'w:tcMar' ? table.cellLayout : (table.defaultLayout ??= {});
+          const side = { top:'Top', bottom:'Bottom', left:'Left', right:'Right', start:'InlineStart', end:'InlineEnd' }[name.slice(2)];
+          if (layout) layout['padding' + side] = Number(width) / 20 + 'pt';
+        }
+      }
+    }
+    if (closing) ancestors.pop();
+    else if (!selfClosing) ancestors.push(name);
     const frame = frames.length > 0 ? frames[frames.length - 1] : undefined;
 
     if (!closing) {
       if (name === 'w:txbxContent' && !selfClosing) textBoxDepth += 1;
       if (name === 'w:tbl' && !selfClosing) {
-        tables.push({ row: 0, cell: 0, grid: [], span: 1, width: undefined, borders: undefined });
+        tables.push({ row: 0, cell: 0, grid: [], span: 1, rules: {}, first: false });
+      } else if (tables.length && parent === 'w:tblPr' && name === 'w:tblStyle') {
+        let id = attrValue(xml.slice(index, end), 'w:val');
+        const chain = [], seen = new Set();
+        while (tableStyles?.has(id) && !seen.has(id)) {
+          seen.add(id);
+          const entry = tableStyles.get(id);
+          chain.push(entry.rules);
+          id = entry.basedOn;
+        }
+        const rules = tables.at(-1).rules;
+        for (const entry of chain.reverse()) Object.assign(rules, entry);
+      } else if (tables.length && parent === 'w:tblPr' && name === 'w:tblLook') {
+        const tag = xml.slice(index, end), mask = parseInt(attrValue(tag, 'w:val'), 16);
+        for (const [key, attr, bit] of [['first','firstRow',32],['noBands','noHBand',512]]) {
+          const value = attrValue(tag, 'w:' + attr);
+          tables.at(-1)[key] = value === undefined ? Boolean(mask & bit) : /^(1|true|on)$/i.test(value);
+        }
       } else if (tables.length > 0 && name === 'w:tr') {
         const table = tables[tables.length - 1];
         table.row += 1;
@@ -1113,6 +1212,11 @@ export function scanParagraphs(xml) {
         table.cell += 1;
         table.span = 1;
         table.width = undefined;
+        table.cellFill = undefined;
+      } else if (tables.length && name === 'w:shd' && (parent === 'w:tcPr' || parent === 'w:tblPr')) {
+        const tag = xml.slice(index, end);
+        const table = tables[tables.length - 1];
+        table[parent === 'w:tcPr' ? 'cellFill' : 'tableFill'] = shading(tag, palette);
       } else if (tables.length > 0 && name === 'w:gridCol') {
         // `w:tblGrid` is the column geometry Word lays the table out with.
         const width = Number.parseInt(attrValue(xml.slice(index, end), 'w:w') ?? '', 10);
@@ -1142,6 +1246,7 @@ export function scanParagraphs(xml) {
             text: '',
             runs: 0,
             segments: [],
+            images: [],
             editable: true,
             reason: undefined,
             mergedRuns: false,
@@ -1160,6 +1265,8 @@ export function scanParagraphs(xml) {
           runs: 0,
           runDepth: 0,
           barrier: undefined,
+          /** Byte spans of `w:drawing`/`w:pict`/`w:object` blocks, for image refs. */
+          drawings: [],
           /** Marker tags seen in marker-only runs; a rewrite keeps their bytes. */
           markers: [],
           /** A `w:t` lives inside a `w:hyperlink`: a text-mode edit would
@@ -1205,6 +1312,12 @@ export function scanParagraphs(xml) {
           if (frame.linkDepth > 0) frame.linkedText = true;
         } else if (name === 'w:hyperlink' && !selfClosing) {
           frame.linkDepth += 1;
+        } else if (frame !== undefined && !selfClosing && (name === 'w:drawing' || name === 'w:pict' || name === 'w:object')) {
+          // Remember the block's byte span so its picture refs can be shown.
+          // The paragraph still locks (see RUN_BARRIERS): rewriting its runs
+          // would drop the drawing, but the reader now gets to see the image.
+          frame.drawings.push({ start: index, end: -1 });
+          if (frame.barrier === undefined) frame.barrier = RUN_BARRIERS.get(name);
         } else if ((RUN_BARRIERS.has(name) || RUN_MARKERS.has(name)) && frame !== undefined && frame.barrier === undefined) {
           // A hard barrier locks the paragraph outright. A marker stays safe
           // while it keeps its own run: the rewrite touches only `w:t` runs,
@@ -1228,6 +1341,10 @@ export function scanParagraphs(xml) {
     }
 
     if (name === 'w:txbxContent') textBoxDepth = Math.max(0, textBoxDepth - 1);
+    if (frame !== undefined && (name === 'w:drawing' || name === 'w:pict' || name === 'w:object')) {
+      const open = frame.drawings.find(entry => entry.end === -1);
+      if (open !== undefined) open.end = end;
+    }
     if (name === 'w:hyperlink' && frame !== undefined) {
       // The opening branch already bumped linkDepth; closing unwinds it.
       if (closing) frame.linkDepth = Math.max(0, frame.linkDepth - 1);
@@ -1304,6 +1421,24 @@ export function scanParagraphs(xml) {
         // which case the structural verdict below still applies.
         : done.markers.length > 0 && !complete ? '这一段落的结构无法完整解析，暂不支持编辑'
         : complete ? undefined : '这一段落的结构无法完整解析，暂不支持编辑';
+      const images = [];
+      for (const drawing of done.drawings) {
+        if (drawing.end === -1) continue;
+        const slice = xml.slice(drawing.start, drawing.end);
+        // DrawingML sizes in EMU (9525 per CSS pixel); legacy VML writes points
+        // in the shape style — normalised to the same unit.
+        const extent = /wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/.exec(slice);
+        const vmlSize = /style="[^"]*?width:[ \t]*([\d.]+)pt[^"]*?height:[ \t]*([\d.]+)pt/.exec(slice);
+        const cx = extent !== null ? Number(extent[1]) : vmlSize !== null ? Math.round(Number(vmlSize[1]) * 12700) : undefined;
+        const cy = extent !== null ? Number(extent[2]) : vmlSize !== null ? Math.round(Number(vmlSize[2]) * 12700) : undefined;
+        const descr = attrValue(slice, 'descr');
+        for (const blip of slice.matchAll(/\ba:blip\b[^>]*\br:embed="([^"]+)"/g)) {
+          images.push({ rel: blip[1], cx, cy, descr });
+        }
+        for (const ref of slice.matchAll(/\bv:imagedata\b[^>]*\br:(?:id|embed)="([^"]+)"/g)) {
+          images.push({ rel: ref[1], cx, cy, descr });
+        }
+      }
       paragraphs.push({
         index: paragraphs.length,
         start: done.start,
@@ -1313,6 +1448,7 @@ export function scanParagraphs(xml) {
         text,
         runs: done.runs,
         segments: done.segments,
+        images,
         editable: barrier === undefined,
         reason: barrier,
         /** True when a `w:hyperlink` holds text: text-mode edits would empty
@@ -1517,6 +1653,37 @@ export function applyParagraphEdits(xml, edits) {
 
 // --- Package-level API --------------------------------------------------
 
+/** Media extensions the browser decodes without extra codecs; others stay hidden. */
+const IMAGE_MIMES = Object.freeze({
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml',
+});
+
+/**
+ * Read `word/_rels/document.xml.rels` into relationship ids.
+ * @param xml - the decoded relationships part.
+ * @returns a map of `r:embed` id → `{ target, external }`.
+ */
+export function parseDocumentRels(xml) {
+  const rels = new Map();
+  for (const match of xml.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = attrValue(match[0], 'Id');
+    const target = attrValue(match[0], 'Target');
+    if (id === undefined || target === undefined) continue;
+    rels.set(id, { target, external: attrValue(match[0], 'TargetMode') === 'External' });
+  }
+  return rels;
+}
+
+/** Base64 for a data URL, in chunks so the argument list stays small. */
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
 /**
  * Open a .docx and describe its paragraphs.
  * @param bytes - the whole package.
@@ -1535,18 +1702,39 @@ export async function readDocx(bytes) {
     : undefined;
   const xml = UTF8.decode(await readEntryBytes(pkg, document));
   const stylesPart = pkg.byName.get(STYLES_PART);
-  const table = parseStylesXml(stylesPart === undefined ? '' : UTF8.decode(await readEntryBytes(pkg, stylesPart)));
   // A document that names no font in `w:docDefaults` inherits the theme's, which is
   // why an English body text reads as Cambria (the theme's minor font) in Word.
   const themePart = pkg.byName.get(THEME_PART);
+  const themeXml = themePart === undefined ? '' : UTF8.decode(await readEntryBytes(pkg, themePart));
+  const palette = tablePalette(themeXml);
+  const table = parseStylesXml(stylesPart === undefined ? '' : UTF8.decode(await readEntryBytes(pkg, stylesPart)), palette);
+  const paragraphs = scanParagraphs(xml, table.tableStyles, palette);
+  const relsEntry = pkg.byName.get(RELS_PART);
+  const rels = relsEntry === undefined ? new Map() : parseDocumentRels(UTF8.decode(await readEntryBytes(pkg, relsEntry)));
+  const documentFolder = DOCUMENT_PART.slice(0, DOCUMENT_PART.lastIndexOf('/') + 1);
+  for (const paragraph of paragraphs) {
+    if (paragraph.images.length === 0) continue;
+    paragraph.images = await Promise.all(paragraph.images.map(async image => {
+      const relationship = rels.get(image.rel);
+      if (relationship === undefined || relationship.external) return { ...image, missing: true };
+      // Targets are relative to the document's own folder (`word/`); a leading
+      // slash means package-absolute; a `#fragment` suffix is dropped.
+      const name = relationship.target.replace(/^\.\//, '').split('#')[0];
+      const entry = pkg.byName.get(name.startsWith('/') ? name.slice(1) : documentFolder + name);
+      if (entry === undefined) return { ...image, missing: true };
+      const mime = IMAGE_MIMES[name.slice(name.lastIndexOf('.') + 1).toLowerCase()];
+      if (mime === undefined) return { ...image, unsupported: true };
+      return { ...image, src: 'data:' + mime + ';base64,' + bytesToBase64(await readEntryBytes(pkg, entry)) };
+    }));
+  }
   return {
     pkg,
     xml,
-    paragraphs: scanParagraphs(xml),
+    paragraphs,
     blocked,
     styles: table.styles,
     defaults: table.defaults,
-    theme: themePart === undefined ? undefined : parseThemeXml(UTF8.decode(await readEntryBytes(pkg, themePart))),
+    theme: parseThemeXml(themeXml),
     page: readPageSetup(xml),
   };
 }

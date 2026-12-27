@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { CollaborationState, solveColumns, isDocument } from '../src/model.mjs';
 import { nativeSheetRange, toggleWordPreviewMarks } from '../src/collaboration.mjs';
 import { AnnotationBook, clipQuote, decodeFilePath, formatAnnotationPrompt, locateChangedSpan, locateQuoteLoose, normalizeQuote, relativeToWorkspace } from '../src/annotations.mjs';
-import { decodeMarkdown, isMarkdownPath, parseFileTarget, MARKDOWN_SAVE_ROUTE } from '../src/editor.mjs';
+import { decodeMarkdown, installMarkdownTabClaim, isMarkdownPath, markdownFileTitle, MARKDOWN_READ_ROUTE, MARKDOWN_SAVE_ROUTE, MARKDOWN_TAB_ID, MARKDOWN_TAB_KIND, MARKDOWN_TAB_PATTERNS, parseFileTarget } from '../src/editor.mjs';
 import { DOCX_EDITOR_ID, DOCX_EXTENSIONS, DOCX_MAX_BYTES, DOCX_SAVE_ROUTE, bytesDigest, crc32, isDocxPath, isZipPackage, parseStylesXml, readDocx, readPageSetup, resolveFormat, saveDocxBytes, scanParagraphs, writeDocx } from '../src/docx.mjs';
 import { collectParagraphEdits, createWordEditorBody, deleteText, domMirrorsSegments, installWordEditor, insertText, mergeSegments, patchSegments, runsFromSegments, sameSegments, segmentsOfParagraph } from '../src/docx-editor.mjs';
 import { applyRunOverrides, parseThemeXml, tableBorderCss } from '../src/docx.mjs';
@@ -246,6 +246,49 @@ console.log('== markdown editor ==');
   const broken = decodeMarkdown(new Uint8Array([0x61, 0xff, 0x62]));
   check('flags invalid utf-8 instead of hiding it', broken.clean === false && broken.text.includes('\uFFFD'));
   check('save route is doc-relative for the same-origin fetch', !MARKDOWN_SAVE_ROUTE.startsWith('/') && MARKDOWN_SAVE_ROUTE.startsWith('api/'));
+  check('read route is doc-relative for the same-origin fetch', !MARKDOWN_READ_ROUTE.startsWith('/') && MARKDOWN_READ_ROUTE.startsWith('api/'));
+  // The native tab claim: what the host's tab registry must see. The claim is
+  // what makes markdown independent of any catch-all file editor (user
+  // 2026-12-24, "编辑器不应该依赖better-sidebar 吧").
+  check('the claim id names the implementation and the kind is unique', MARKDOWN_TAB_ID === 'dsh-document-view/markdown-tab' && MARKDOWN_TAB_KIND === 'dsh-document-view/markdown');
+  globalThis.window = {};
+  const claim = { types: [], bodies: [] };
+  const claimReact = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: value => [typeof value === 'function' ? value() : value, () => {}],
+    useRef: value => ({ current: value }),
+    useEffect: () => {},
+    useCallback: fn => fn,
+    useMemo: compute => compute(),
+  };
+  const claimScope = {
+    slots: {
+      register: (slot, component) => { claim.bodies.push({ slot, component }); return () => {}; },
+      inject: (_name, factory) => factory(),
+    },
+    sidebarRightTabs: { register: definition => { claim.types.push(definition); return () => {}; } },
+    effect: disposer => disposer(),
+  };
+  installMarkdownTabClaim({ inject: (_deps, callback) => callback(claimScope) }, () => claimReact);
+  check('claims .md/.markdown with a specific extension-band pattern',
+    claim.types.length === 1 && claim.types[0].id === MARKDOWN_TAB_ID && claim.types[0].kind === MARKDOWN_TAB_KIND
+    && claim.types[0].priority === 'extension' && claim.types[0].multiple === true && claim.types[0].keepMounted === true
+    && JSON.stringify(claim.types[0].patterns) === JSON.stringify(MARKDOWN_TAB_PATTERNS)
+    && MARKDOWN_TAB_PATTERNS.includes('dsh-resource://file/*.md')
+    && MARKDOWN_TAB_PATTERNS.includes('dsh-resource://file/*.markdown'));
+  check('the pane body rides the pane-tab slot keyed by the claim id',
+    claim.bodies.length === 1 && claim.bodies[0].slot.name === 'sidebar.right.pane.tab' && claim.bodies[0].slot.key === MARKDOWN_TAB_ID
+    && typeof claim.bodies[0].component === 'function');
+  check('the tab title is the file name, with a fallback',
+    claim.types[0].title('dsh-resource://file/session/s1/notes/a%20b.md') === 'a b.md'
+    && claim.types[0].title('dsh-resource://file/session/s1/%E6%8A%A5%E5%91%8A.markdown') === '报告.markdown'
+    && claim.types[0].title('https://example.com/a.md') === 'Markdown');
+  check('the pane body falls back to a foreign address banner', (() => {
+    const PaneBody = claim.bodies[0].component;
+    const rendered = PaneBody({ resourceAddress: 'https://example.com/a.md' });
+    return String(rendered.children[0]).includes('不是会话文件');
+  })());
+  delete globalThis.window;
 }
 
 check('the editor keeps the theme across a save', (() => {
@@ -424,7 +467,18 @@ console.log('== word panel layout ==');
     && source.includes('.dvw-bar > * { flex:none; min-width:0; }'));
   check('toolbar labels are on one line each', source.includes('font-size:12px; white-space:nowrap;'));
   const deskLine = source.split('\n').find(line => line.includes("'.dvw-scroll {"));
-  check('desk paints a literal grey behind the paper', deskLine.includes('background:#e9ecf1') && !deskLine.includes('var(--'));
+  // The desk follows the scheme, but the token keeps a literal fallback: a shell
+  // that does not define it must still paint a grey desk, not nothing.
+  const deskFill = source.split('\n').find(line => line.includes('background:var(--dsw-alias-bg-layer-2,#e9ecf1)'));
+  check('desk follows the theme with a literal fallback',
+    deskLine !== undefined && deskFill !== undefined);
+  check('dark paper repaints the sheet, not the shell',
+    source.includes('.dvw-shell[data-dvw-theme="dark"] .dvw-page {') && source.includes('background:#1c1f24;'));
+  const shellReturn = source.split('\n').find(line => line.includes("className: 'dvw-shell'"));
+  check('the shell carries the paper flag', shellReturn !== undefined && shellReturn.includes("'data-dvw-theme'"));
+  check('document colours are remapped on dark paper',
+    (source.includes('paperColorFor(run.color') || source.includes('paperColor(run.color)'))
+    && source.includes('paperFill(items[0].paragraph.table.fill)'));
   check('pages sit in a measured, scaled sheet', source.includes("'.dvw-fit {") && source.includes("'.dvw-sheet {"));
   const client = readFileSync(root + 'client.js', 'utf8');
   // The fit value is React state rendered straight onto the wrapper. It used to
@@ -676,9 +730,10 @@ check('domMirrorsSegments rejects shifted content', !domMirrorsSegments(
 ));
 check('the editor keeps the DOM during an IME composition', (() => {
   const source = readFileSync(root + 'src/docx-editor.mjs', 'utf8').replace(/\r\n/g, '\n');
-  return source.includes('event.isComposing === true || composing.current')
-    && source.includes('composing.current = false;\n      reconcile(')
-    && source.includes('onCompositionStart: () => { composing.current = true; }');
+  return source.includes('onCompositionStart() { composing.current = true; }')
+    && source.includes('!composing.current && !event.isComposing && !event.nativeEvent?.isComposing')
+    && source.includes('composing.current = false;\n      commit(event.currentTarget, true);')
+    && source.includes('wordInputEvents(composing, (node, force) => reconcile(node, paragraph, index, force))');
 })());
 check('the editor re-renders when the spans no longer mirror the model', (() => {
   const source = readFileSync(root + 'src/docx-editor.mjs', 'utf8');
@@ -686,6 +741,17 @@ check('the editor re-renders when the spans no longer mirror the model', (() => 
     && source.includes('pendingCaret.current = { index, start: anchor, end: anchor, collapsed: true }')
     && !source.includes('const before = draft.segments.length');
 })());
+
+console.log('== word images ==');
+{
+  const source = readFileSync(root + 'src/docx.mjs', 'utf8').replace(/\r\n/g, '\n');
+  const client = readFileSync(root + 'client.js', 'utf8');
+  check('the scanner keeps drawing spans and reads image refs', source.includes('frame.drawings.push({ start: index, end: -1 })')
+    && source.includes('parseDocumentRels'));
+  check('readDocx turns image parts into data URLs', source.includes("';base64,' + bytesToBase64")
+    && source.includes('IMAGE_MIMES'));
+  check('the editor draws locked pictures', client.includes('dvw-image'));
+}
 
 console.log('== backspace deletion ==');
 // Backspace no longer lets the browser rewrite the DOM and then guesses the
@@ -829,6 +895,8 @@ check('client.js marks a landed edit differently', client.includes('is-done') &&
 check('client.js wraps activation in try/catch', client.includes('disabled safely after activation error'));
 check('client.js ships the markdown editor', client.includes('installMarkdownEditor') && client.includes('saveMarkdownText'));
 check('client.js registers the editor body slot', client.includes('key: MARKDOWN_EDITOR_ID'));
+check('client.js ships the markdown tab claim', client.includes('installMarkdownTabClaim') && client.includes("patterns: MARKDOWN_TAB_PATTERNS"));
+check('client.js registers the pane body slot', client.includes('key: MARKDOWN_TAB_ID') && client.includes("name: 'sidebar.right.pane.tab'"));
 check('host registers the save route under /api', host.includes("'/api/dsh-document-view/saveText'"));
 check('host refuses a stale overwrite', host.includes('replaceIfVersion') && host.includes('FS_STALE_VERSION'));
 check('host fences writes to the workspace', host.includes('fs.contains(rootTarget, target)'));
@@ -848,7 +916,7 @@ check('client.js fetches only local resources', (() => {
   // Local only: the host's own dsh-resource:// protocol for the file you already
   // opened, this plugin's own same-origin save route (a doc-relative path), and
   // the Milkdown asset routes (also this plugin's own same-origin routes).
-  return !/fetch\((?!address|MARKDOWN_SAVE_ROUTE|DOCX_SAVE_ROUTE|DOCX_READ_ROUTE|MILKDOWN_JS|MILKDOWN_CSS)/.test(client) && client.includes('dsh-resource://');
+  return !/fetch\((?!address|MARKDOWN_SAVE_ROUTE|MARKDOWN_READ_ROUTE|DOCX_SAVE_ROUTE|DOCX_READ_ROUTE|MILKDOWN_JS|MILKDOWN_CSS)/.test(client) && client.includes('dsh-resource://');
 })());
 check('client.js has no hardcoded local path', !/[A-Za-z]:\\|C:\/Users|\/Users\//.test(client));
 check('client.js inlines CSS (no external stylesheet)', !/\.css['"]\s*\)/.test(client) && client.includes('style.textContent'));

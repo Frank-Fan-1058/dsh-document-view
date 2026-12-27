@@ -932,7 +932,7 @@ function createMarkdownEditorBody(React) {
 
     const toolbar = h('div', { style: bar },
       h('button', {
-        type: 'button', style: button, disabled: busy,
+        type: 'button', className: 'dvw-btn', disabled: busy || !dirty,
         onClick: () => { void save(); },
         title: 'Ctrl+S',
       }, dirty ? '保存 *' : '保存'),
@@ -1004,6 +1004,158 @@ function installMarkdownEditor(ctx, require) {
   });
 }
 
+/** Registry identity of the native sidebar tab claim; also its body slot key. */
+const MARKDOWN_TAB_ID = 'dsh-document-view/markdown-tab';
+
+/** The native tab kind the claim registers; unique across the right Sidebar. */
+const MARKDOWN_TAB_KIND = 'dsh-document-view/markdown';
+
+/** App-relative form of the Host read route the pane body self-loads through. */
+const MARKDOWN_READ_ROUTE = 'api/dsh-document-view/readBytes';
+
+/** File-address suffixes the native tab claims (mirrors {@link MARKDOWN_EXTENSIONS}). */
+const MARKDOWN_TAB_PATTERNS = [
+  'dsh-resource://file/*.md',
+  'dsh-resource://file/*.markdown',
+];
+
+/**
+ * The file-name part of one file address, for the tab chip title.
+ * @param address - a `dsh-resource://file/…` address.
+ * @returns the last path segment, or undefined for a foreign address.
+ */
+function markdownFileTitle(address) {
+  const parsed = parseFileTarget(address);
+  if (!parsed) return undefined;
+  const segments = parsed.path.split('/').filter(segment => segment !== '');
+  return segments.length === 0 ? undefined : segments[segments.length - 1];
+}
+
+/**
+ * Read one workspace file's bytes through the Host's read route.
+ * @param request - Session, path, and an optional abort signal.
+ * @returns the bytes, digest, and version the Host reports; throws on any refusal.
+ */
+async function fetchMarkdownBytes({ sessionId, path, signal }) {
+  const query = new URLSearchParams({ sessionId, path });
+  const response = await fetch(MARKDOWN_READ_ROUTE + '?' + query.toString(), {
+    credentials: 'same-origin',
+    ...(signal ? { signal } : {}),
+  });
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = undefined;
+  }
+  if (!response.ok || !payload || payload.ok !== true) {
+    const reason = (payload && payload.error) || ('HTTP ' + response.status);
+    throw new Error(String(reason));
+  }
+  return { bytes: payload.bytes, digest: payload.digest, version: payload.version };
+}
+
+/**
+ * Build the pane body for the native tab claim: a self-loading wrapper around
+ * the document body. The document-tab flow has the Host push bytes through the
+ * document owner; a standalone tab has no owner, so this wrapper reads the
+ * file itself through {@link fetchMarkdownBytes} and hands the existing editor
+ * body the same `content` + `resourceAddress` props it gets there — saving,
+ * modes, and limits stay one implementation.
+ * @param React - the `react` module handed to this bundle.
+ * @returns the component registered under {@link MARKDOWN_TAB_ID}.
+ */
+function createMarkdownPaneBody(React) {
+  const { useEffect, useMemo, useState } = React;
+  const h = React.createElement;
+  const EditorBody = createMarkdownEditorBody(React);
+  const notice = { padding: '10px 14px', fontSize: 12, color: 'var(--dsw-alias-label-tertiary,#8a8f98)' };
+  const retry = {
+    font: 'inherit', fontSize: 12, lineHeight: '20px', padding: '2px 10px', borderRadius: 6,
+    marginLeft: 8, cursor: 'pointer',
+    border: '1px solid var(--dsw-alias-border-l3,#d5d5d5)', background: 'transparent', color: 'inherit',
+  };
+
+  return function MarkdownPaneBody(props) {
+    // The host hands every pane body a `useTabInfo` hook; the address (and with
+    // it Session + path) is the tab's contentId, not a navigation param.
+    const info = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined;
+    const resourceAddress = info ? info.tab.contentId : props.resourceAddress;
+    const target = useMemo(() => parseFileTarget(resourceAddress), [resourceAddress]);
+    const [bytes, setBytes] = useState(undefined); // undefined = loading, null = failed
+    const [error, setError] = useState('');
+    const [nonce, setNonce] = useState(0);
+
+    useEffect(() => {
+      if (!target) return undefined;
+      const controller = new AbortController();
+      let alive = true;
+      setBytes(undefined);
+      setError('');
+      fetchMarkdownBytes({ sessionId: target.sessionId, path: target.path, signal: controller.signal })
+        .then(result => { if (alive) setBytes(result.bytes); })
+        .catch(loadError => {
+          if (!alive || controller.signal.aborted) return;
+          setError('读取失败：' + (loadError && loadError.message ? loadError.message : loadError));
+          setBytes(null);
+        });
+      return () => { alive = false; controller.abort(); };
+      // `nonce` re-runs the load on the retry button; the digest is irrelevant.
+    }, [target ? target.sessionId : '', target ? target.path : '', nonce]);
+
+    if (!target) {
+      return h('div', { style: notice }, '这个地址不是会话文件，编辑器未打开。');
+    }
+    if (error) {
+      return h('div', { style: notice }, error,
+        h('button', { type: 'button', style: retry, onClick: () => setNonce(nonce + 1) }, '重试'));
+    }
+    if (bytes === undefined) {
+      return h('div', { style: notice }, '正在读取文件…');
+    }
+    return h(EditorBody, { content: { kind: 'bytes', data: bytes }, resourceAddress });
+  };
+}
+
+/**
+ * Claim `.md`/`.markdown` file addresses as a native right-Sidebar tab type.
+ *
+ * The document-tab flow only wins files the chat or a delivered artifact opens;
+ * a file opened from a Sidebar's own file tree goes through the native tab
+ * registry, where an `extension`-band catch-all (e.g. dsh-better-sidebar's
+ * editor at `dsh-resource://file/**`) outranks the `fallback` text preview —
+ * and would swallow markdown before this plugin's document-tab renderer is
+ * ever consulted. Registering a MORE SPECIFIC pattern at the same band wins on
+ * matched-pattern length, so the markdown editor owns its files with or
+ * without any other plugin installed; other file trees hand the address over
+ * through the registry's own ranking (`candidates()[0]`, not this plugin).
+ * @param ctx - the client context.
+ * @param require - the module loader's require, used for the host React copy.
+ */
+function installMarkdownTabClaim(ctx, require) {
+  if (typeof window === 'undefined') return;
+  // Wait for the tab-type registry: a declaration-triggered callback can run
+  // before the host provides the service, and ctx.inject re-runs on appearance.
+  ctx.inject(['slots', 'sidebarRightTabs'], scoped => {
+    if (!scoped.slots || typeof scoped.slots.register !== 'function') return;
+    if (!scoped.sidebarRightTabs || typeof scoped.sidebarRightTabs.register !== 'function') return;
+    const React = require('react');
+    scoped.effect(() => scoped.sidebarRightTabs.register({
+      id: MARKDOWN_TAB_ID,
+      kind: MARKDOWN_TAB_KIND,
+      multiple: true,
+      keepMounted: true,
+      patterns: MARKDOWN_TAB_PATTERNS,
+      priority: 'extension',
+      title: address => markdownFileTitle(address) ?? 'Markdown',
+    }));
+    scoped.effect(() => scoped.slots.inject('sidebar.right.pane.tab', () => scoped.slots.register(
+      { name: 'sidebar.right.pane.tab', key: MARKDOWN_TAB_ID },
+      createMarkdownPaneBody(React),
+    )));
+  });
+}
+
 // Word (.docx) paragraph editing, pure logic: the OPC/ZIP container, the
 // WordprocessingML paragraph scan, and a text-only rewrite that leaves every
 // other part of the package byte-identical.
@@ -1037,6 +1189,7 @@ const DOCX_MAX_BYTES = 16 * 1024 * 1024;
 const DOCUMENT_PART = 'word/document.xml';
 const STYLES_PART = 'word/styles.xml';
 const THEME_PART = 'word/theme/theme1.xml';
+const RELS_PART = 'word/_rels/document.xml.rels';
 
 /** Element that turns a package into a macro-enabled document we must not rewrite. */
 const MACRO_PART = 'word/vbaProject.bin';
@@ -1534,9 +1687,61 @@ function lineHeightOf(open, size) {
   return Math.round((points / fontPoints) * 1000) / 1000;
 }
 
-function parseStylesXml(xml) {
+function shading(tag, palette) {
+  if (attrValue(tag, 'w:val') === 'nil') return 'transparent';
+  const slot = attrValue(tag, 'w:themeFill');
+  const aliases = { dark1: 'dk1', light1: 'lt1', dark2: 'dk2', light2: 'lt2', text1: 'dk1', background1: 'lt1', text2: 'dk2', background2: 'lt2' };
+  const theme = palette?.get(aliases[slot] ?? slot);
+  const shade = attrValue(tag, 'w:themeFillShade'), tint = attrValue(tag, 'w:themeFillTint');
+  if (theme && /^[\da-f]{2}$/i.test(shade ?? tint ?? '')) {
+    // Word changes HSL luminance, preserving hue and saturation.
+    const rgb = theme.match(/../g).map(n => parseInt(n, 16) / 255);
+    const light = (Math.min(...rgb) + Math.max(...rgb)) / 2;
+    const factor = parseInt(shade ?? tint, 16) / 255;
+    const next = shade !== undefined ? light * factor : 1 - (1 - light) * factor;
+    const radius = Math.min(light, 1 - light);
+    const scale = radius ? Math.min(next, 1 - next) / radius : 0;
+    return '#' + rgb.map(v => Math.round((next + (v - light) * scale) * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
+  }
+  const hex = theme ?? attrValue(tag, 'w:fill');
+  return hex === 'auto' ? 'transparent' : /^[\da-f]{6}$/i.test(hex ?? '') ? '#' + hex : undefined;
+}
+
+function tablePalette(xml) {
+  const palette = new Map();
+  const scheme = bodyOf(xml, 'a:clrScheme') ?? '';
+  for (const slot of ['dk1','lt1','dk2','lt2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink']) {
+    const tag = (bodyOf(scheme, 'a:' + slot) ?? '').match(/<a:(?:srgbClr|sysClr)\b[^>]*>/)?.[0] ?? '';
+    const hex = attrValue(tag, tag.startsWith('<a:sysClr') ? 'lastClr' : 'val');
+    if (/^[\da-f]{6}$/i.test(hex ?? '')) palette.set(slot, hex);
+  }
+  return palette;
+}
+
+function tableStyle(body, palette) {
+  const rules = {};
+  function fill(scope) {
+    for (const prop of ['w:tcPr', 'w:tblPr']) {
+      const tag = (bodyOf(scope, prop) ?? '').match(/<w:shd\b[^>]*>/)?.[0];
+      if (tag) return shading(tag, palette);
+    }
+  }
+  const base = body.replace(/<w:tblStylePr\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:tblStylePr>)/g, (_, attrs, inner) => {
+    const type = attrValue('<w:tblStylePr' + attrs + '>', 'w:type');
+    const color = fill(inner ?? '');
+    if (['wholeTable','firstRow','band1Horz','band2Horz'].includes(type) && color !== undefined) rules[type] = color;
+    return '';
+  });
+  const whole = fill(base);
+  if (whole !== undefined) rules.wholeTable ??= whole;
+  const size = Number(valOf(bodyOf(base, 'w:tblPr') ?? '', 'w:tblStyleRowBandSize'));
+  if (Number.isSafeInteger(size) && size > 0) rules.size = size;
+  return { basedOn: valOf(base, 'w:basedOn'), rules };
+}
+
+function parseStylesXml(xml, palette) {
   const styles = new Map();
-  const result = { styles, defaults: undefined };
+  const result = { styles, defaults: undefined, tableStyles: new Map() };
   if (typeof xml !== 'string' || xml === '') return result;
   const docDefaults = bodyOf(xml, 'w:docDefaults');
   if (docDefaults !== undefined) {
@@ -1567,9 +1772,13 @@ function parseStylesXml(xml) {
     if (selfClosing) continue;
     const type = attrValue(open, 'w:type');
     const id = attrValue(open, 'w:styleId');
-    if (type !== 'paragraph' || id === undefined) continue;
-    const close = xml.indexOf('</w:style', end);
+    if (!['paragraph','table'].includes(type) || id === undefined) continue;
+    const close = xml.indexOf('</w:style>', end);
     const body = xml.slice(end, close === -1 ? xml.length : close);
+    if (type === 'table') {
+      result.tableStyles.set(id, tableStyle(body, palette));
+      continue;
+    }
     const entry = { basedOn: valOf(body, 'w:basedOn') ?? valOf(body, 'w:link') };
     const name = valOf(body, 'w:name');
     if (name !== undefined) entry.name = name;
@@ -2056,10 +2265,11 @@ function segmentChanged(segment, group) {
   return Object.keys(overrides).length > 0;
 }
 
-function scanParagraphs(xml) {
+function scanParagraphs(xml, tableStyles, palette) {
   const paragraphs = [];
   const frames = [];
   const tables = [];
+  const ancestors = [];
   let textBoxDepth = 0;
 
   /** Where the paragraph sits, so the editor can rebuild the table grid. */
@@ -2075,9 +2285,12 @@ function scanParagraphs(xml) {
       /** How many grid columns this cell covers (`w:gridSpan`). */
       span: table.span,
       /** The cell width the document states (`w:tcW`), in twips. */
+      layout: { ...table.defaultLayout, ...table.cellLayout },
       width: table.width,
       /** `w:tblBorders` verbatim: Word's own lines, not a neutral guess. */
       borders: table.borders,
+      fill: table.cellFill ?? table.tableFill ?? (table.first && table.row === 1 ? table.rules.firstRow : undefined)
+        ?? (!table.noBands && table.row > Number(table.first) ? table.rules[Math.floor((table.row - 1 - Number(table.first)) / (table.rules.size ?? 1)) % 2 ? 'band2Horz' : 'band1Horz'] : undefined) ?? table.rules.wholeTable,
     };
   };
   for (let index = 0; index < xml.length; index += 1) {
@@ -2104,12 +2317,50 @@ function scanParagraphs(xml) {
     const closing = xml[index + 1] === '/';
     const { end, selfClosing } = endOfTag(xml, index);
     const name = closing ? tagName(xml, index + 1, end) : tagName(xml, index, end);
+    const parent = ancestors[ancestors.length - 1];
+    if (!closing && tables.length) {
+      const table = tables[tables.length - 1];
+      if (name === 'w:tc') table.cellLayout = {};
+      if (parent === 'w:tcPr' && name === 'w:vAlign') {
+        const alignment = attrValue(xml.slice(index, end), 'w:val');
+        if (['top', 'center', 'bottom'].includes(alignment)) table.cellLayout.verticalAlign = alignment === 'center' ? 'middle' : alignment;
+      }
+      if ((parent === 'w:tblCellMar' || parent === 'w:tcMar') && /^w:(top|bottom|left|right|start|end)$/.test(name)) {
+        const tag = xml.slice(index, end);
+        const unit = attrValue(tag, 'w:type') ?? 'dxa';
+        const width = unit === 'nil' ? '0' : attrValue(tag, 'w:w');
+        if ((unit === 'dxa' || unit === 'nil') && /^\d+$/.test(width ?? '')) {
+          const layout = parent === 'w:tcMar' ? table.cellLayout : (table.defaultLayout ??= {});
+          const side = { top:'Top', bottom:'Bottom', left:'Left', right:'Right', start:'InlineStart', end:'InlineEnd' }[name.slice(2)];
+          if (layout) layout['padding' + side] = Number(width) / 20 + 'pt';
+        }
+      }
+    }
+    if (closing) ancestors.pop();
+    else if (!selfClosing) ancestors.push(name);
     const frame = frames.length > 0 ? frames[frames.length - 1] : undefined;
 
     if (!closing) {
       if (name === 'w:txbxContent' && !selfClosing) textBoxDepth += 1;
       if (name === 'w:tbl' && !selfClosing) {
-        tables.push({ row: 0, cell: 0, grid: [], span: 1, width: undefined, borders: undefined });
+        tables.push({ row: 0, cell: 0, grid: [], span: 1, rules: {}, first: false });
+      } else if (tables.length && parent === 'w:tblPr' && name === 'w:tblStyle') {
+        let id = attrValue(xml.slice(index, end), 'w:val');
+        const chain = [], seen = new Set();
+        while (tableStyles?.has(id) && !seen.has(id)) {
+          seen.add(id);
+          const entry = tableStyles.get(id);
+          chain.push(entry.rules);
+          id = entry.basedOn;
+        }
+        const rules = tables.at(-1).rules;
+        for (const entry of chain.reverse()) Object.assign(rules, entry);
+      } else if (tables.length && parent === 'w:tblPr' && name === 'w:tblLook') {
+        const tag = xml.slice(index, end), mask = parseInt(attrValue(tag, 'w:val'), 16);
+        for (const [key, attr, bit] of [['first','firstRow',32],['noBands','noHBand',512]]) {
+          const value = attrValue(tag, 'w:' + attr);
+          tables.at(-1)[key] = value === undefined ? Boolean(mask & bit) : /^(1|true|on)$/i.test(value);
+        }
       } else if (tables.length > 0 && name === 'w:tr') {
         const table = tables[tables.length - 1];
         table.row += 1;
@@ -2119,6 +2370,11 @@ function scanParagraphs(xml) {
         table.cell += 1;
         table.span = 1;
         table.width = undefined;
+        table.cellFill = undefined;
+      } else if (tables.length && name === 'w:shd' && (parent === 'w:tcPr' || parent === 'w:tblPr')) {
+        const tag = xml.slice(index, end);
+        const table = tables[tables.length - 1];
+        table[parent === 'w:tcPr' ? 'cellFill' : 'tableFill'] = shading(tag, palette);
       } else if (tables.length > 0 && name === 'w:gridCol') {
         // `w:tblGrid` is the column geometry Word lays the table out with.
         const width = Number.parseInt(attrValue(xml.slice(index, end), 'w:w') ?? '', 10);
@@ -2148,6 +2404,7 @@ function scanParagraphs(xml) {
             text: '',
             runs: 0,
             segments: [],
+            images: [],
             editable: true,
             reason: undefined,
             mergedRuns: false,
@@ -2166,6 +2423,8 @@ function scanParagraphs(xml) {
           runs: 0,
           runDepth: 0,
           barrier: undefined,
+          /** Byte spans of `w:drawing`/`w:pict`/`w:object` blocks, for image refs. */
+          drawings: [],
           /** Marker tags seen in marker-only runs; a rewrite keeps their bytes. */
           markers: [],
           /** A `w:t` lives inside a `w:hyperlink`: a text-mode edit would
@@ -2211,6 +2470,12 @@ function scanParagraphs(xml) {
           if (frame.linkDepth > 0) frame.linkedText = true;
         } else if (name === 'w:hyperlink' && !selfClosing) {
           frame.linkDepth += 1;
+        } else if (frame !== undefined && !selfClosing && (name === 'w:drawing' || name === 'w:pict' || name === 'w:object')) {
+          // Remember the block's byte span so its picture refs can be shown.
+          // The paragraph still locks (see RUN_BARRIERS): rewriting its runs
+          // would drop the drawing, but the reader now gets to see the image.
+          frame.drawings.push({ start: index, end: -1 });
+          if (frame.barrier === undefined) frame.barrier = RUN_BARRIERS.get(name);
         } else if ((RUN_BARRIERS.has(name) || RUN_MARKERS.has(name)) && frame !== undefined && frame.barrier === undefined) {
           // A hard barrier locks the paragraph outright. A marker stays safe
           // while it keeps its own run: the rewrite touches only `w:t` runs,
@@ -2234,6 +2499,10 @@ function scanParagraphs(xml) {
     }
 
     if (name === 'w:txbxContent') textBoxDepth = Math.max(0, textBoxDepth - 1);
+    if (frame !== undefined && (name === 'w:drawing' || name === 'w:pict' || name === 'w:object')) {
+      const open = frame.drawings.find(entry => entry.end === -1);
+      if (open !== undefined) open.end = end;
+    }
     if (name === 'w:hyperlink' && frame !== undefined) {
       // The opening branch already bumped linkDepth; closing unwinds it.
       if (closing) frame.linkDepth = Math.max(0, frame.linkDepth - 1);
@@ -2310,6 +2579,24 @@ function scanParagraphs(xml) {
         // which case the structural verdict below still applies.
         : done.markers.length > 0 && !complete ? '这一段落的结构无法完整解析，暂不支持编辑'
         : complete ? undefined : '这一段落的结构无法完整解析，暂不支持编辑';
+      const images = [];
+      for (const drawing of done.drawings) {
+        if (drawing.end === -1) continue;
+        const slice = xml.slice(drawing.start, drawing.end);
+        // DrawingML sizes in EMU (9525 per CSS pixel); legacy VML writes points
+        // in the shape style — normalised to the same unit.
+        const extent = /wp:extent\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/.exec(slice);
+        const vmlSize = /style="[^"]*?width:[ \t]*([\d.]+)pt[^"]*?height:[ \t]*([\d.]+)pt/.exec(slice);
+        const cx = extent !== null ? Number(extent[1]) : vmlSize !== null ? Math.round(Number(vmlSize[1]) * 12700) : undefined;
+        const cy = extent !== null ? Number(extent[2]) : vmlSize !== null ? Math.round(Number(vmlSize[2]) * 12700) : undefined;
+        const descr = attrValue(slice, 'descr');
+        for (const blip of slice.matchAll(/\ba:blip\b[^>]*\br:embed="([^"]+)"/g)) {
+          images.push({ rel: blip[1], cx, cy, descr });
+        }
+        for (const ref of slice.matchAll(/\bv:imagedata\b[^>]*\br:(?:id|embed)="([^"]+)"/g)) {
+          images.push({ rel: ref[1], cx, cy, descr });
+        }
+      }
       paragraphs.push({
         index: paragraphs.length,
         start: done.start,
@@ -2319,6 +2606,7 @@ function scanParagraphs(xml) {
         text,
         runs: done.runs,
         segments: done.segments,
+        images,
         editable: barrier === undefined,
         reason: barrier,
         /** True when a `w:hyperlink` holds text: text-mode edits would empty
@@ -2523,6 +2811,37 @@ function applyParagraphEdits(xml, edits) {
 
 // --- Package-level API --------------------------------------------------
 
+/** Media extensions the browser decodes without extra codecs; others stay hidden. */
+const IMAGE_MIMES = Object.freeze({
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml',
+});
+
+/**
+ * Read `word/_rels/document.xml.rels` into relationship ids.
+ * @param xml - the decoded relationships part.
+ * @returns a map of `r:embed` id → `{ target, external }`.
+ */
+function parseDocumentRels(xml) {
+  const rels = new Map();
+  for (const match of xml.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = attrValue(match[0], 'Id');
+    const target = attrValue(match[0], 'Target');
+    if (id === undefined || target === undefined) continue;
+    rels.set(id, { target, external: attrValue(match[0], 'TargetMode') === 'External' });
+  }
+  return rels;
+}
+
+/** Base64 for a data URL, in chunks so the argument list stays small. */
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
 /**
  * Open a .docx and describe its paragraphs.
  * @param bytes - the whole package.
@@ -2541,18 +2860,39 @@ async function readDocx(bytes) {
     : undefined;
   const xml = UTF8.decode(await readEntryBytes(pkg, document));
   const stylesPart = pkg.byName.get(STYLES_PART);
-  const table = parseStylesXml(stylesPart === undefined ? '' : UTF8.decode(await readEntryBytes(pkg, stylesPart)));
   // A document that names no font in `w:docDefaults` inherits the theme's, which is
   // why an English body text reads as Cambria (the theme's minor font) in Word.
   const themePart = pkg.byName.get(THEME_PART);
+  const themeXml = themePart === undefined ? '' : UTF8.decode(await readEntryBytes(pkg, themePart));
+  const palette = tablePalette(themeXml);
+  const table = parseStylesXml(stylesPart === undefined ? '' : UTF8.decode(await readEntryBytes(pkg, stylesPart)), palette);
+  const paragraphs = scanParagraphs(xml, table.tableStyles, palette);
+  const relsEntry = pkg.byName.get(RELS_PART);
+  const rels = relsEntry === undefined ? new Map() : parseDocumentRels(UTF8.decode(await readEntryBytes(pkg, relsEntry)));
+  const documentFolder = DOCUMENT_PART.slice(0, DOCUMENT_PART.lastIndexOf('/') + 1);
+  for (const paragraph of paragraphs) {
+    if (paragraph.images.length === 0) continue;
+    paragraph.images = await Promise.all(paragraph.images.map(async image => {
+      const relationship = rels.get(image.rel);
+      if (relationship === undefined || relationship.external) return { ...image, missing: true };
+      // Targets are relative to the document's own folder (`word/`); a leading
+      // slash means package-absolute; a `#fragment` suffix is dropped.
+      const name = relationship.target.replace(/^\.\//, '').split('#')[0];
+      const entry = pkg.byName.get(name.startsWith('/') ? name.slice(1) : documentFolder + name);
+      if (entry === undefined) return { ...image, missing: true };
+      const mime = IMAGE_MIMES[name.slice(name.lastIndexOf('.') + 1).toLowerCase()];
+      if (mime === undefined) return { ...image, unsupported: true };
+      return { ...image, src: 'data:' + mime + ';base64,' + bytesToBase64(await readEntryBytes(pkg, entry)) };
+    }));
+  }
   return {
     pkg,
     xml,
-    paragraphs: scanParagraphs(xml),
+    paragraphs,
     blocked,
     styles: table.styles,
     defaults: table.defaults,
-    theme: themePart === undefined ? undefined : parseThemeXml(UTF8.decode(await readEntryBytes(pkg, themePart))),
+    theme: parseThemeXml(themeXml),
     page: readPageSetup(xml),
   };
 }
@@ -2742,6 +3082,214 @@ const ALIGNMENTS = {
 
 const STYLE_ELEMENT_ID = 'dsh-document-view-word-editor-styles';
 
+/**
+ * Dark paper.
+ *
+ * A `.docx` is black ink on white paper, but the app around it can be dark — the
+ * sheet then stayed a glowing white block inside a dark panel. The page follows
+ * the app instead: the paper goes dark and the ink is lifted, while every colour
+ * the document itself carries (run colour, cell fill, highlight) is remapped so
+ * it still reads on that paper. Paper colour is sampled from the theme tokens,
+ * never assumed, because `light` and `dark` are the two shipped schemes.
+ */
+const themeWatch = { started: false, dark: false, listeners: new Set(), stop: undefined };
+
+const DARK_PAPER_TEXT = '#e6e8ec';
+/** The highlight palette is pale, so highlighted text keeps the document's ink. */
+const HIGHLIGHT_INK = '#1f2328';
+const PAPER_PROBE_TOKENS = ['--dsw-alias-bg-base', '--dsw-alias-bg-layer-1', '--dsw-specific-sidebar-fill'];
+
+function toHex(rgb) {
+  const channel = value => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0');
+  return '#' + channel(rgb.r) + channel(rgb.g) + channel(rgb.b);
+}
+
+/** `#rgb`, `#rrggbb`, `rgb()` and `rgba()` — anything else is not a colour. */
+function parseColor(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(text);
+  if (hex !== null) {
+    const digits = hex[1].length === 3 ? hex[1].split('').map(digit => digit + digit).join('') : hex[1];
+    return {
+      r: parseInt(digits.slice(0, 2), 16),
+      g: parseInt(digits.slice(2, 4), 16),
+      b: parseInt(digits.slice(4, 6), 16),
+    };
+  }
+  const rgb = /^rgba?\(([0-9.]+)[ ,]+([0-9.]+)[ ,]+([0-9.]+)/.exec(text);
+  if (rgb !== null) return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]) };
+  return null;
+}
+
+/** WCAG relative luminance: one number for "how bright is this colour". */
+function luminanceOf(rgb) {
+  const channel = value => {
+    const scaled = value / 255;
+    return scaled <= 0.03928 ? scaled / 12.92 : Math.pow((scaled + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b);
+}
+
+/** Is the app wearing a dark skin right now? Read from the live tokens. */
+function computeDarkPaper() {
+  if (typeof document === 'undefined' || document.documentElement === null) return false;
+  const hosts = [document.documentElement, document.body].filter(host => host !== null && host !== undefined);
+  // Tokens can be scoped to the app shell instead of :root, so the probe also
+  // looks at the shell itself before falling back to the system preference.
+  for (const selector of ['#root', '[data-dsw-app]', '[class*="_frame"]']) {
+    let node = null;
+    try {
+      node = document.querySelector(selector);
+    } catch {
+      node = null;
+    }
+    if (node !== null) hosts.push(node);
+  }
+  for (const host of hosts) {
+    let style;
+    try {
+      style = getComputedStyle(host);
+    } catch {
+      continue;
+    }
+    for (const token of PAPER_PROBE_TOKENS) {
+      const rgb = parseColor(style.getPropertyValue(token));
+      if (rgb !== null) return luminanceOf(rgb) < 0.4;
+    }
+  }
+  // No token to read (an older shell, or a test page): fall back to the system
+  // preference, which is what the "follow the system" option resolves to.
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+  return false;
+}
+
+function currentDarkPaper() {
+  return themeWatch.started ? themeWatch.dark : computeDarkPaper();
+}
+
+function syncDarkPaper() {
+  const next = computeDarkPaper();
+  if (next === themeWatch.dark) return;
+  themeWatch.dark = next;
+  for (const listener of themeWatch.listeners) {
+    try {
+      listener(next);
+    } catch {
+      // One subscriber must not starve the others.
+    }
+  }
+}
+
+function startThemeWatch() {
+  if (themeWatch.started || typeof window === 'undefined') return;
+  themeWatch.started = true;
+  themeWatch.dark = computeDarkPaper();
+  const stops = [];
+  const sync = () => syncDarkPaper();
+  try {
+    const query = window.matchMedia('(prefers-color-scheme: dark)');
+    query.addEventListener('change', sync);
+    stops.push(() => query.removeEventListener('change', sync));
+  } catch {
+    // An engine without media listeners: the observer and the poll still cover it.
+  }
+  try {
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
+    });
+    if (document.body !== null) {
+      observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    }
+    stops.push(() => observer.disconnect());
+  } catch {
+    // No observer: the poll still covers it.
+  }
+  // A theme can also swap a stylesheet without touching an attribute, so a slow
+  // poll is the backstop; it costs one computed style per mounted editor.
+  const timer = setInterval(sync, 2000);
+  stops.push(() => clearInterval(timer));
+  themeWatch.stop = () => {
+    for (const stop of stops) {
+      try {
+        stop();
+      } catch {
+        // Already torn down.
+      }
+    }
+  };
+}
+
+function stopThemeWatch() {
+  if (themeWatch.started !== true) return;
+  if (typeof themeWatch.stop === 'function') themeWatch.stop();
+  themeWatch.stop = undefined;
+  themeWatch.started = false;
+}
+
+/** Subscribe one editor; the watch stops when the last editor unmounts. */
+function subscribeDarkPaper(listener) {
+  startThemeWatch();
+  themeWatch.listeners.add(listener);
+  return () => {
+    themeWatch.listeners.delete(listener);
+    if (themeWatch.listeners.size === 0) stopThemeWatch();
+  };
+}
+
+/** Lift a document colour until it reads on dark paper, keeping its hue. */
+function liftForDarkPaper(rgb) {
+  for (let step = 0.4; step <= 1.0001; step += 0.05) {
+    const lifted = {
+      r: rgb.r + (255 - rgb.r) * step,
+      g: rgb.g + (255 - rgb.g) * step,
+      b: rgb.b + (255 - rgb.b) * step,
+    };
+    if (luminanceOf(lifted) >= 0.5) return toHex(lifted);
+  }
+  return DARK_PAPER_TEXT;
+}
+
+/** A run colour as it must look on dark paper (pure: `dark` is the paper flag). */
+function paperColorFor(color, dark) {
+  if (dark !== true) return color;
+  const rgb = parseColor(color);
+  if (rgb === null) return color;
+  if (luminanceOf(rgb) >= 0.4) return color;
+  return liftForDarkPaper(rgb);
+}
+
+/** A cell fill as it must look on dark paper: a pale band cannot stay white. */
+function paperFillFor(fill, dark) {
+  if (fill === undefined || fill === null || dark !== true) return fill;
+  const rgb = parseColor(fill);
+  if (rgb === null) return fill;
+  const luminance = luminanceOf(rgb);
+  if (luminance <= 0.18) return fill;
+  const factor = 0.16 + luminance * 0.1;
+  return toHex({ r: rgb.r * factor, g: rgb.g * factor, b: rgb.b * factor });
+}
+
+function paperColor(color) {
+  return paperColorFor(color, currentDarkPaper());
+}
+
+function paperFill(fill) {
+  return paperFillFor(fill, currentDarkPaper());
+}
+
+/** Exported for the regression test: the theme probe parses the same colours. */
+function paperLuminance(rgb) {
+  return luminanceOf(rgb);
+}
+
+function paperParseColor(value) {
+  return parseColor(value);
+}
+
 /** One stylesheet for every instance; ids are prefixed so nothing leaks into the shell. */
 function ensureWordEditorStyles() {
   if (typeof document === 'undefined' || document.getElementById(STYLE_ELEMENT_ID) !== null) return;
@@ -2810,7 +3358,8 @@ function ensureWordEditorStyles() {
     // a 718px box, found no free space, gave up — and the page sat left of centre
     // with a wide strip on the right (user 2026-11-29 「没居中，两边间距不一样」).
     // `safe` keeps an over-wide page reachable while the first fit is computed.
-    '.dvw-scroll { flex:1; min-height:0; display:flex; flex-direction:column; align-items:safe center; background:#e9ecf1;',
+    '.dvw-scroll { flex:1; min-height:0; display:flex; flex-direction:column; align-items:safe center;',
+    ' background:var(--dsw-alias-bg-layer-2,#e9ecf1);',
     ' overflow-y:scroll; overflow-x:auto; scrollbar-gutter:stable; padding:14px 16px 24px; }',
     // Zoom is a CSS custom property on the scroller, set imperatively by JS —
     // it is NOT React state driving layout. Every scaled box derives its size
@@ -2841,6 +3390,9 @@ function ensureWordEditorStyles() {
     '.dvw-p.is-locked { color:var(--dsw-alias-label-tertiary,#8a8f98); box-shadow:inset 2px 0 0 #d5d9e0; }',
     '.dvw-lock { font-size:10px; color:var(--dsw-alias-label-quaternary,#a4a9b1); background:#00000008;',
     ' border-radius:4px; padding:0 4px; margin-left:6px; cursor:help; user-select:none; }',
+    // A locked image paragraph draws its embedded pictures: the bytes stay
+    // untouched (the paragraph is not editable), the reader just sees them.
+    '.dvw-image { display:block; max-width:100%; height:auto; margin:3pt 0; border-radius:2px; }',
     '.dvw-skip { font-size:11px; color:var(--dsw-alias-label-quaternary,#a4a9b1); padding:2px 3px; }',
     // The cell's editable block used to be stretched with a height:1px table,
     // height:inherit cells and full-height paragraphs. That chain makes a cell's
@@ -2905,6 +3457,21 @@ function ensureWordEditorStyles() {
     '.dvw-anno-note { color:var(--dsw-alias-label-tertiary,#64748b); }',
     '.dvw-anno-foot { display:flex; align-items:center; justify-content:flex-end; gap:6px; }',
     '.dvw-anno-foot .dvw-btn { height:22px; padding:0 8px; }',
+    // Dark paper: the app is dark, so the sheet cannot stay a white block. Only
+    // the sheet and its own chrome change; the toolbar and panels inherit the
+    // theme's tokens already.
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-page { background:#1c1f24; color:#e6e8ec;',
+    ' box-shadow:0 1px 2px #00000066, 0 6px 18px #0000004d; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-td { border-color:#3b4048; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-p.is-edited { background:#3b3320; box-shadow:inset 2px 0 0 #b98b1f; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-p.is-locked { box-shadow:inset 2px 0 0 #3b4048; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-lock { background:#ffffff14; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-banner { background:#3a2f18; color:#f0c063; border-bottom-color:#5a4620; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-banner.is-error { background:#3a1f1f; color:#f3a1a1; border-bottom-color:#5c2a2a; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-btn:hover:not(:disabled) { background:#ffffff14; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-btn:active:not(:disabled) { background:#ffffff1f; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-anno-close:hover { background:#ffffff1a !important; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-anno-quote { background:#ffffff0f; color:#c2c8d2; }',
   ].join('\n');
   style.textContent = css;
   document.head.appendChild(style);
@@ -3298,12 +3865,36 @@ function readSegments(node, previous) {
  * @param React - the `react` module handed to this bundle.
  * @returns the component registered under {@link DOCX_EDITOR_ID}.
  */
+// A live preedit belongs to the native editable, not the draft. Updating the
+// model with it lets selection-triggered renders replay transient pinyin.
+function wordInputEvents(composing, commit) {
+  return {
+    onCompositionStart() { composing.current = true; },
+    onInput(event) {
+      if (!composing.current && !event.isComposing && !event.nativeEvent?.isComposing) {
+        commit(event.currentTarget, false);
+      }
+    },
+    onCompositionEnd(event) {
+      composing.current = false;
+      commit(event.currentTarget, true);
+    },
+  };
+}
+
 function createWordEditorBody(React, options) {
   const { useCallback, useEffect, useMemo, useRef, useState } = React;
   const h = React.createElement;
   // Supplied by `installWordEditor`: the sessions service, used only when the
   // reader submits annotations to the conversation. Optional, inject-free.
   const sessionService = options && typeof options.sessionService === 'function' ? options.sessionService : undefined;
+
+  /** Dark paper: the app's scheme decides how the sheet looks, and a flip re-renders. */
+  function useDarkPaper() {
+    const [dark, setDark] = useState(() => currentDarkPaper());
+    useEffect(() => subscribeDarkPaper(setDark), []);
+    return dark;
+  }
 
   return function WordEditorBody(props) {
     const { content, resourceAddress } = props;
@@ -3341,6 +3932,9 @@ function createWordEditorBody(React, options) {
     const [zoom, setZoom] = useState(1);
     const [sheetSize, setSheetSize] = useState({ width: 0, height: 0 });
     const [caret, setCaret] = useState(undefined);
+    // Read before the styles that use it: `paperColor`/`paperFill` only need the
+    // value, this hook exists so a scheme flip re-runs them.
+    const darkPaper = useDarkPaper();
     // The colour palette is a popover instead of eight inline swatches: the row of
     // swatches ate a third of the toolbar and made it wrap (user 2026-11-27, comparing
     // one compact row).
@@ -3630,16 +4224,17 @@ function createWordEditorBody(React, options) {
         marginBottom: after,
         lineHeight: Number.isFinite(resolved.lineHeight) ? resolved.lineHeight : 1.15,
       };
-      if (run.color !== undefined) style.color = run.color;
+      if (run.color !== undefined) style.color = paperColor(run.color);
       if (run.font !== undefined) style.fontFamily = '"' + String(run.font).replace(/"/g, '') + '", inherit';
       if (run.highlight !== undefined && HIGHLIGHT_COLORS[run.highlight] !== undefined) {
         style.backgroundColor = HIGHLIGHT_COLORS[run.highlight];
+        if (darkPaper === true) style.color = HIGHLIGHT_INK;
       }
       if (Number.isFinite(resolved.indentLeft)) style.marginLeft = twips(resolved.indentLeft);
       if (Number.isFinite(resolved.indentFirstLine)) style.textIndent = twips(resolved.indentFirstLine);
       if (Number.isFinite(resolved.numberingLevel) || resolved.numbering === true) style.paddingLeft = 4;
       return style;
-    }, [state.defaults, state.styles]);
+    }, [darkPaper, state.defaults, state.styles]);
 
     /** The inline look of one segment. */
     const segmentStyle = useCallback((paragraph, segment) => {
@@ -3653,13 +4248,14 @@ function createWordEditorBody(React, options) {
         textDecoration: decorations.length > 0 ? decorations.join(' ') : 'none',
       };
       if (run.size !== undefined) style.fontSize = pt(run.size);
-      if (run.color !== undefined) style.color = run.color;
+      if (run.color !== undefined) style.color = paperColor(run.color);
       if (run.font !== undefined) style.fontFamily = '"' + String(run.font).replace(/"/g, '') + '", inherit';
       if (run.highlight !== undefined && HIGHLIGHT_COLORS[run.highlight] !== undefined) {
         style.backgroundColor = HIGHLIGHT_COLORS[run.highlight];
+        if (darkPaper === true) style.color = HIGHLIGHT_INK;
       }
       return style;
-    }, [runOf]);
+    }, [runOf, darkPaper]);
 
     /** The draft for one paragraph: what the page shows and what a save writes. */
     const draftOf = useCallback((paragraph, index) => {
@@ -3721,24 +4317,6 @@ function createWordEditorBody(React, options) {
       if (anchor !== undefined) pendingCaret.current = { index, start: anchor, end: anchor, collapsed: true };
       setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
     }, [draftOf, markEdited]);
-
-    const onInput = useCallback((paragraph, index) => event => {
-      // An IME (Chinese, Japanese, …) owns the DOM until the composition ends:
-      // re-rendering mid-composition throws the composition away.
-      if (event.isComposing === true || composing.current) {
-        const draft = draftOf(paragraph, index);
-        const next = readSegments(event.currentTarget, draft.segments);
-        draft.segments = next;
-        markEdited(paragraph, index, next);
-        return;
-      }
-      reconcile(event.currentTarget, paragraph, index, false);
-    }, [draftOf, markEdited, reconcile]);
-
-    const onCompositionEnd = useCallback((paragraph, index) => event => {
-      composing.current = false;
-      reconcile(event.currentTarget, paragraph, index, true);
-    }, [reconcile]);
 
     /** Track where the caret is, so the toolbar can show and change the format. */
     useEffect(() => {
@@ -3993,6 +4571,7 @@ function createWordEditorBody(React, options) {
     }, [paragraphs, state.blocked, state.status, target]);
 
     const onKeyDown = useCallback((event, index, paragraph) => {
+      if (composing.current || event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
       if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
         event.preventDefault();
         void save();
@@ -4394,6 +4973,10 @@ function createWordEditorBody(React, options) {
       const style = formatOf(paragraph);
       const annotated = markAttrs(index);
       if (!paragraph.editable) {
+        // Pictures come from the package's own bytes (`readDocx` resolves the
+        // relationships into data URLs). The paragraph stays locked — a rewrite
+        // would drop the drawing — but the reader sees the image again.
+        const pictures = (paragraph.images ?? []).filter(image => image.src !== undefined);
         return h('div', {
           key: 'p' + index,
           className: 'dvw-p is-locked' + (annotated === undefined ? '' : ' is-annotated'),
@@ -4402,6 +4985,14 @@ function createWordEditorBody(React, options) {
           'data-anno': annotated === undefined ? undefined : annotated['data-anno'],
           title: annotated === undefined ? paragraph.reason : paragraph.reason + '\n' + annotated.title,
         },
+          ...pictures.map((image, position) => h('img', {
+            key: 'img' + position,
+            className: 'dvw-image',
+            src: image.src,
+            width: image.cx === undefined ? undefined : Math.max(1, Math.round(image.cx / 9525)),
+            height: image.cy === undefined ? undefined : Math.max(1, Math.round(image.cy / 9525)),
+            alt: image.descr ?? '',
+          })),
           paragraph.text === '' ? '' : paragraph.text,
           h('span', { className: 'dvw-lock', title: paragraph.reason }, '只读'));
       }
@@ -4454,11 +5045,9 @@ function createWordEditorBody(React, options) {
         suppressContentEditableWarning: true,
         spellCheck: false,
         'data-dvw-index': index,
-        onInput: onInput(paragraph, index),
+        ...wordInputEvents(composing, (node, force) => reconcile(node, paragraph, index, force)),
         onKeyDown: event => onKeyDown(event, index, paragraph),
         onPaste: onPaste(paragraph, index),
-        onCompositionStart: () => { composing.current = true; },
-        onCompositionEnd: onCompositionEnd(paragraph, index),
       }, children.length > 0 ? children : '');
     };
 
@@ -4558,7 +5147,11 @@ function createWordEditorBody(React, options) {
           [...cells.entries()].sort((left, right) => left[0] - right[0]).map(([cellIndex, items]) => h('td', {
             className: 'dvw-td', key: 'c' + cellIndex, onMouseDown: focusCell,
             colSpan: items[0].paragraph.table.span > 1 ? items[0].paragraph.table.span : undefined,
-            style: borders === undefined ? undefined : borders.cell,
+            style: {
+              ...borders?.cell,
+              ...items[0].paragraph.table.layout,
+              backgroundColor: paperFill(items[0].paragraph.table.fill),
+            },
           }, items.map(item => renderParagraph(item.paragraph, item.index)))),
         ))));
     };
@@ -4580,7 +5173,7 @@ function createWordEditorBody(React, options) {
       onClick: () => toggle(key, run[key] === true),
     }, label);
 
-    return h('div', { className: 'dvw-shell', ref: root },
+    return h('div', { className: 'dvw-shell', ref: root, 'data-dvw-theme': darkPaper === true ? 'dark' : 'light' },
       h('div', { className: 'dvw-barwrap' },
       h('div', { className: 'dvw-bar' },
         h('span', { className: 'dvw-group' },
@@ -6469,6 +7062,11 @@ function installDocumentCollaboration(ctx, require) {
         installMarkdownEditor(ctx, require);
       } catch (error) {
         console.warn('[dsh-document-view] markdown editor disabled safely after activation error:', error);
+      }
+      try {
+        installMarkdownTabClaim(ctx, require);
+      } catch (error) {
+        console.warn('[dsh-document-view] markdown tab claim disabled safely after activation error:', error);
       }
       try {
         installWordEditor(ctx, require);

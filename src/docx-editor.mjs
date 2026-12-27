@@ -79,6 +79,214 @@ const ALIGNMENTS = {
 
 const STYLE_ELEMENT_ID = 'dsh-document-view-word-editor-styles';
 
+/**
+ * Dark paper.
+ *
+ * A `.docx` is black ink on white paper, but the app around it can be dark — the
+ * sheet then stayed a glowing white block inside a dark panel. The page follows
+ * the app instead: the paper goes dark and the ink is lifted, while every colour
+ * the document itself carries (run colour, cell fill, highlight) is remapped so
+ * it still reads on that paper. Paper colour is sampled from the theme tokens,
+ * never assumed, because `light` and `dark` are the two shipped schemes.
+ */
+const themeWatch = { started: false, dark: false, listeners: new Set(), stop: undefined };
+
+const DARK_PAPER_TEXT = '#e6e8ec';
+/** The highlight palette is pale, so highlighted text keeps the document's ink. */
+const HIGHLIGHT_INK = '#1f2328';
+const PAPER_PROBE_TOKENS = ['--dsw-alias-bg-base', '--dsw-alias-bg-layer-1', '--dsw-specific-sidebar-fill'];
+
+function toHex(rgb) {
+  const channel = value => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0');
+  return '#' + channel(rgb.r) + channel(rgb.g) + channel(rgb.b);
+}
+
+/** `#rgb`, `#rrggbb`, `rgb()` and `rgba()` — anything else is not a colour. */
+function parseColor(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(text);
+  if (hex !== null) {
+    const digits = hex[1].length === 3 ? hex[1].split('').map(digit => digit + digit).join('') : hex[1];
+    return {
+      r: parseInt(digits.slice(0, 2), 16),
+      g: parseInt(digits.slice(2, 4), 16),
+      b: parseInt(digits.slice(4, 6), 16),
+    };
+  }
+  const rgb = /^rgba?\(([0-9.]+)[ ,]+([0-9.]+)[ ,]+([0-9.]+)/.exec(text);
+  if (rgb !== null) return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]) };
+  return null;
+}
+
+/** WCAG relative luminance: one number for "how bright is this colour". */
+function luminanceOf(rgb) {
+  const channel = value => {
+    const scaled = value / 255;
+    return scaled <= 0.03928 ? scaled / 12.92 : Math.pow((scaled + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b);
+}
+
+/** Is the app wearing a dark skin right now? Read from the live tokens. */
+function computeDarkPaper() {
+  if (typeof document === 'undefined' || document.documentElement === null) return false;
+  const hosts = [document.documentElement, document.body].filter(host => host !== null && host !== undefined);
+  // Tokens can be scoped to the app shell instead of :root, so the probe also
+  // looks at the shell itself before falling back to the system preference.
+  for (const selector of ['#root', '[data-dsw-app]', '[class*="_frame"]']) {
+    let node = null;
+    try {
+      node = document.querySelector(selector);
+    } catch {
+      node = null;
+    }
+    if (node !== null) hosts.push(node);
+  }
+  for (const host of hosts) {
+    let style;
+    try {
+      style = getComputedStyle(host);
+    } catch {
+      continue;
+    }
+    for (const token of PAPER_PROBE_TOKENS) {
+      const rgb = parseColor(style.getPropertyValue(token));
+      if (rgb !== null) return luminanceOf(rgb) < 0.4;
+    }
+  }
+  // No token to read (an older shell, or a test page): fall back to the system
+  // preference, which is what the "follow the system" option resolves to.
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+  return false;
+}
+
+function currentDarkPaper() {
+  return themeWatch.started ? themeWatch.dark : computeDarkPaper();
+}
+
+function syncDarkPaper() {
+  const next = computeDarkPaper();
+  if (next === themeWatch.dark) return;
+  themeWatch.dark = next;
+  for (const listener of themeWatch.listeners) {
+    try {
+      listener(next);
+    } catch {
+      // One subscriber must not starve the others.
+    }
+  }
+}
+
+function startThemeWatch() {
+  if (themeWatch.started || typeof window === 'undefined') return;
+  themeWatch.started = true;
+  themeWatch.dark = computeDarkPaper();
+  const stops = [];
+  const sync = () => syncDarkPaper();
+  try {
+    const query = window.matchMedia('(prefers-color-scheme: dark)');
+    query.addEventListener('change', sync);
+    stops.push(() => query.removeEventListener('change', sync));
+  } catch {
+    // An engine without media listeners: the observer and the poll still cover it.
+  }
+  try {
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'],
+    });
+    if (document.body !== null) {
+      observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+    }
+    stops.push(() => observer.disconnect());
+  } catch {
+    // No observer: the poll still covers it.
+  }
+  // A theme can also swap a stylesheet without touching an attribute, so a slow
+  // poll is the backstop; it costs one computed style per mounted editor.
+  const timer = setInterval(sync, 2000);
+  stops.push(() => clearInterval(timer));
+  themeWatch.stop = () => {
+    for (const stop of stops) {
+      try {
+        stop();
+      } catch {
+        // Already torn down.
+      }
+    }
+  };
+}
+
+function stopThemeWatch() {
+  if (themeWatch.started !== true) return;
+  if (typeof themeWatch.stop === 'function') themeWatch.stop();
+  themeWatch.stop = undefined;
+  themeWatch.started = false;
+}
+
+/** Subscribe one editor; the watch stops when the last editor unmounts. */
+function subscribeDarkPaper(listener) {
+  startThemeWatch();
+  themeWatch.listeners.add(listener);
+  return () => {
+    themeWatch.listeners.delete(listener);
+    if (themeWatch.listeners.size === 0) stopThemeWatch();
+  };
+}
+
+/** Lift a document colour until it reads on dark paper, keeping its hue. */
+function liftForDarkPaper(rgb) {
+  for (let step = 0.4; step <= 1.0001; step += 0.05) {
+    const lifted = {
+      r: rgb.r + (255 - rgb.r) * step,
+      g: rgb.g + (255 - rgb.g) * step,
+      b: rgb.b + (255 - rgb.b) * step,
+    };
+    if (luminanceOf(lifted) >= 0.5) return toHex(lifted);
+  }
+  return DARK_PAPER_TEXT;
+}
+
+/** A run colour as it must look on dark paper (pure: `dark` is the paper flag). */
+export function paperColorFor(color, dark) {
+  if (dark !== true) return color;
+  const rgb = parseColor(color);
+  if (rgb === null) return color;
+  if (luminanceOf(rgb) >= 0.4) return color;
+  return liftForDarkPaper(rgb);
+}
+
+/** A cell fill as it must look on dark paper: a pale band cannot stay white. */
+export function paperFillFor(fill, dark) {
+  if (fill === undefined || fill === null || dark !== true) return fill;
+  const rgb = parseColor(fill);
+  if (rgb === null) return fill;
+  const luminance = luminanceOf(rgb);
+  if (luminance <= 0.18) return fill;
+  const factor = 0.16 + luminance * 0.1;
+  return toHex({ r: rgb.r * factor, g: rgb.g * factor, b: rgb.b * factor });
+}
+
+function paperColor(color) {
+  return paperColorFor(color, currentDarkPaper());
+}
+
+function paperFill(fill) {
+  return paperFillFor(fill, currentDarkPaper());
+}
+
+/** Exported for the regression test: the theme probe parses the same colours. */
+export function paperLuminance(rgb) {
+  return luminanceOf(rgb);
+}
+
+export function paperParseColor(value) {
+  return parseColor(value);
+}
+
 /** One stylesheet for every instance; ids are prefixed so nothing leaks into the shell. */
 function ensureWordEditorStyles() {
   if (typeof document === 'undefined' || document.getElementById(STYLE_ELEMENT_ID) !== null) return;
@@ -147,7 +355,8 @@ function ensureWordEditorStyles() {
     // a 718px box, found no free space, gave up — and the page sat left of centre
     // with a wide strip on the right (user 2026-11-29 「没居中，两边间距不一样」).
     // `safe` keeps an over-wide page reachable while the first fit is computed.
-    '.dvw-scroll { flex:1; min-height:0; display:flex; flex-direction:column; align-items:safe center; background:#e9ecf1;',
+    '.dvw-scroll { flex:1; min-height:0; display:flex; flex-direction:column; align-items:safe center;',
+    ' background:var(--dsw-alias-bg-layer-2,#e9ecf1);',
     ' overflow-y:scroll; overflow-x:auto; scrollbar-gutter:stable; padding:14px 16px 24px; }',
     // Zoom is a CSS custom property on the scroller, set imperatively by JS —
     // it is NOT React state driving layout. Every scaled box derives its size
@@ -178,6 +387,9 @@ function ensureWordEditorStyles() {
     '.dvw-p.is-locked { color:var(--dsw-alias-label-tertiary,#8a8f98); box-shadow:inset 2px 0 0 #d5d9e0; }',
     '.dvw-lock { font-size:10px; color:var(--dsw-alias-label-quaternary,#a4a9b1); background:#00000008;',
     ' border-radius:4px; padding:0 4px; margin-left:6px; cursor:help; user-select:none; }',
+    // A locked image paragraph draws its embedded pictures: the bytes stay
+    // untouched (the paragraph is not editable), the reader just sees them.
+    '.dvw-image { display:block; max-width:100%; height:auto; margin:3pt 0; border-radius:2px; }',
     '.dvw-skip { font-size:11px; color:var(--dsw-alias-label-quaternary,#a4a9b1); padding:2px 3px; }',
     // The cell's editable block used to be stretched with a height:1px table,
     // height:inherit cells and full-height paragraphs. That chain makes a cell's
@@ -242,6 +454,21 @@ function ensureWordEditorStyles() {
     '.dvw-anno-note { color:var(--dsw-alias-label-tertiary,#64748b); }',
     '.dvw-anno-foot { display:flex; align-items:center; justify-content:flex-end; gap:6px; }',
     '.dvw-anno-foot .dvw-btn { height:22px; padding:0 8px; }',
+    // Dark paper: the app is dark, so the sheet cannot stay a white block. Only
+    // the sheet and its own chrome change; the toolbar and panels inherit the
+    // theme's tokens already.
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-page { background:#1c1f24; color:#e6e8ec;',
+    ' box-shadow:0 1px 2px #00000066, 0 6px 18px #0000004d; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-td { border-color:#3b4048; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-p.is-edited { background:#3b3320; box-shadow:inset 2px 0 0 #b98b1f; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-p.is-locked { box-shadow:inset 2px 0 0 #3b4048; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-lock { background:#ffffff14; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-banner { background:#3a2f18; color:#f0c063; border-bottom-color:#5a4620; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-banner.is-error { background:#3a1f1f; color:#f3a1a1; border-bottom-color:#5c2a2a; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-btn:hover:not(:disabled) { background:#ffffff14; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-btn:active:not(:disabled) { background:#ffffff1f; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-anno-close:hover { background:#ffffff1a !important; }',
+    '.dvw-shell[data-dvw-theme="dark"] .dvw-anno-quote { background:#ffffff0f; color:#c2c8d2; }',
   ].join('\n');
   style.textContent = css;
   document.head.appendChild(style);
@@ -635,12 +862,36 @@ function readSegments(node, previous) {
  * @param React - the `react` module handed to this bundle.
  * @returns the component registered under {@link DOCX_EDITOR_ID}.
  */
+// A live preedit belongs to the native editable, not the draft. Updating the
+// model with it lets selection-triggered renders replay transient pinyin.
+export function wordInputEvents(composing, commit) {
+  return {
+    onCompositionStart() { composing.current = true; },
+    onInput(event) {
+      if (!composing.current && !event.isComposing && !event.nativeEvent?.isComposing) {
+        commit(event.currentTarget, false);
+      }
+    },
+    onCompositionEnd(event) {
+      composing.current = false;
+      commit(event.currentTarget, true);
+    },
+  };
+}
+
 export function createWordEditorBody(React, options) {
   const { useCallback, useEffect, useMemo, useRef, useState } = React;
   const h = React.createElement;
   // Supplied by `installWordEditor`: the sessions service, used only when the
   // reader submits annotations to the conversation. Optional, inject-free.
   const sessionService = options && typeof options.sessionService === 'function' ? options.sessionService : undefined;
+
+  /** Dark paper: the app's scheme decides how the sheet looks, and a flip re-renders. */
+  function useDarkPaper() {
+    const [dark, setDark] = useState(() => currentDarkPaper());
+    useEffect(() => subscribeDarkPaper(setDark), []);
+    return dark;
+  }
 
   return function WordEditorBody(props) {
     const { content, resourceAddress } = props;
@@ -678,6 +929,9 @@ export function createWordEditorBody(React, options) {
     const [zoom, setZoom] = useState(1);
     const [sheetSize, setSheetSize] = useState({ width: 0, height: 0 });
     const [caret, setCaret] = useState(undefined);
+    // Read before the styles that use it: `paperColor`/`paperFill` only need the
+    // value, this hook exists so a scheme flip re-runs them.
+    const darkPaper = useDarkPaper();
     // The colour palette is a popover instead of eight inline swatches: the row of
     // swatches ate a third of the toolbar and made it wrap (user 2026-11-27, comparing
     // one compact row).
@@ -967,16 +1221,17 @@ export function createWordEditorBody(React, options) {
         marginBottom: after,
         lineHeight: Number.isFinite(resolved.lineHeight) ? resolved.lineHeight : 1.15,
       };
-      if (run.color !== undefined) style.color = run.color;
+      if (run.color !== undefined) style.color = paperColor(run.color);
       if (run.font !== undefined) style.fontFamily = '"' + String(run.font).replace(/"/g, '') + '", inherit';
       if (run.highlight !== undefined && HIGHLIGHT_COLORS[run.highlight] !== undefined) {
         style.backgroundColor = HIGHLIGHT_COLORS[run.highlight];
+        if (darkPaper === true) style.color = HIGHLIGHT_INK;
       }
       if (Number.isFinite(resolved.indentLeft)) style.marginLeft = twips(resolved.indentLeft);
       if (Number.isFinite(resolved.indentFirstLine)) style.textIndent = twips(resolved.indentFirstLine);
       if (Number.isFinite(resolved.numberingLevel) || resolved.numbering === true) style.paddingLeft = 4;
       return style;
-    }, [state.defaults, state.styles]);
+    }, [darkPaper, state.defaults, state.styles]);
 
     /** The inline look of one segment. */
     const segmentStyle = useCallback((paragraph, segment) => {
@@ -990,13 +1245,14 @@ export function createWordEditorBody(React, options) {
         textDecoration: decorations.length > 0 ? decorations.join(' ') : 'none',
       };
       if (run.size !== undefined) style.fontSize = pt(run.size);
-      if (run.color !== undefined) style.color = run.color;
+      if (run.color !== undefined) style.color = paperColor(run.color);
       if (run.font !== undefined) style.fontFamily = '"' + String(run.font).replace(/"/g, '') + '", inherit';
       if (run.highlight !== undefined && HIGHLIGHT_COLORS[run.highlight] !== undefined) {
         style.backgroundColor = HIGHLIGHT_COLORS[run.highlight];
+        if (darkPaper === true) style.color = HIGHLIGHT_INK;
       }
       return style;
-    }, [runOf]);
+    }, [runOf, darkPaper]);
 
     /** The draft for one paragraph: what the page shows and what a save writes. */
     const draftOf = useCallback((paragraph, index) => {
@@ -1058,24 +1314,6 @@ export function createWordEditorBody(React, options) {
       if (anchor !== undefined) pendingCaret.current = { index, start: anchor, end: anchor, collapsed: true };
       setState(current => ({ ...current, paragraphs: current.paragraphs.slice() }));
     }, [draftOf, markEdited]);
-
-    const onInput = useCallback((paragraph, index) => event => {
-      // An IME (Chinese, Japanese, …) owns the DOM until the composition ends:
-      // re-rendering mid-composition throws the composition away.
-      if (event.isComposing === true || composing.current) {
-        const draft = draftOf(paragraph, index);
-        const next = readSegments(event.currentTarget, draft.segments);
-        draft.segments = next;
-        markEdited(paragraph, index, next);
-        return;
-      }
-      reconcile(event.currentTarget, paragraph, index, false);
-    }, [draftOf, markEdited, reconcile]);
-
-    const onCompositionEnd = useCallback((paragraph, index) => event => {
-      composing.current = false;
-      reconcile(event.currentTarget, paragraph, index, true);
-    }, [reconcile]);
 
     /** Track where the caret is, so the toolbar can show and change the format. */
     useEffect(() => {
@@ -1330,6 +1568,7 @@ export function createWordEditorBody(React, options) {
     }, [paragraphs, state.blocked, state.status, target]);
 
     const onKeyDown = useCallback((event, index, paragraph) => {
+      if (composing.current || event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
       if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
         event.preventDefault();
         void save();
@@ -1731,6 +1970,10 @@ export function createWordEditorBody(React, options) {
       const style = formatOf(paragraph);
       const annotated = markAttrs(index);
       if (!paragraph.editable) {
+        // Pictures come from the package's own bytes (`readDocx` resolves the
+        // relationships into data URLs). The paragraph stays locked — a rewrite
+        // would drop the drawing — but the reader sees the image again.
+        const pictures = (paragraph.images ?? []).filter(image => image.src !== undefined);
         return h('div', {
           key: 'p' + index,
           className: 'dvw-p is-locked' + (annotated === undefined ? '' : ' is-annotated'),
@@ -1739,6 +1982,14 @@ export function createWordEditorBody(React, options) {
           'data-anno': annotated === undefined ? undefined : annotated['data-anno'],
           title: annotated === undefined ? paragraph.reason : paragraph.reason + '\n' + annotated.title,
         },
+          ...pictures.map((image, position) => h('img', {
+            key: 'img' + position,
+            className: 'dvw-image',
+            src: image.src,
+            width: image.cx === undefined ? undefined : Math.max(1, Math.round(image.cx / 9525)),
+            height: image.cy === undefined ? undefined : Math.max(1, Math.round(image.cy / 9525)),
+            alt: image.descr ?? '',
+          })),
           paragraph.text === '' ? '' : paragraph.text,
           h('span', { className: 'dvw-lock', title: paragraph.reason }, '只读'));
       }
@@ -1791,11 +2042,9 @@ export function createWordEditorBody(React, options) {
         suppressContentEditableWarning: true,
         spellCheck: false,
         'data-dvw-index': index,
-        onInput: onInput(paragraph, index),
+        ...wordInputEvents(composing, (node, force) => reconcile(node, paragraph, index, force)),
         onKeyDown: event => onKeyDown(event, index, paragraph),
         onPaste: onPaste(paragraph, index),
-        onCompositionStart: () => { composing.current = true; },
-        onCompositionEnd: onCompositionEnd(paragraph, index),
       }, children.length > 0 ? children : '');
     };
 
@@ -1895,7 +2144,11 @@ export function createWordEditorBody(React, options) {
           [...cells.entries()].sort((left, right) => left[0] - right[0]).map(([cellIndex, items]) => h('td', {
             className: 'dvw-td', key: 'c' + cellIndex, onMouseDown: focusCell,
             colSpan: items[0].paragraph.table.span > 1 ? items[0].paragraph.table.span : undefined,
-            style: borders === undefined ? undefined : borders.cell,
+            style: {
+              ...borders?.cell,
+              ...items[0].paragraph.table.layout,
+              backgroundColor: paperFill(items[0].paragraph.table.fill),
+            },
           }, items.map(item => renderParagraph(item.paragraph, item.index)))),
         ))));
     };
@@ -1917,7 +2170,7 @@ export function createWordEditorBody(React, options) {
       onClick: () => toggle(key, run[key] === true),
     }, label);
 
-    return h('div', { className: 'dvw-shell', ref: root },
+    return h('div', { className: 'dvw-shell', ref: root, 'data-dvw-theme': darkPaper === true ? 'dark' : 'light' },
       h('div', { className: 'dvw-barwrap' },
       h('div', { className: 'dvw-bar' },
         h('span', { className: 'dvw-group' },
