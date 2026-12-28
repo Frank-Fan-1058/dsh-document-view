@@ -7,6 +7,11 @@
 - `main` 同时是本机使用版本与线上发布版本：日常先在本机改进并体验，确认后再生成本次发布的 CHANGELOG 并推送；不维护第二套本机代码。
 - 本机与旧原型 `frank-document-collaboration` 的 localStorage 键不同，切换后协作开关与分栏比例会回到默认值。
 
+## 2026-12-28 · 发版规则补记
+
+- 用户反馈「本机的插件版本没更新」：磁盘副本已是 1.6.0（client.js 哈希与仓库一致），界面仍显示旧版是因为 DSH 进程启动早于发版、宿主内存里仍是旧元数据；重启 DSH 即重新读盘。
+- `AGENTS.md` 新增发版规则：发版必须同时更新本机运行副本并让 DSH 重启/刷新，交付前核对仓库 `package.json`、本机副本 `package.json`、界面显示版本三处一致；同步 `dsh.engines.dsh` 当前值。
+
 ## 2026-12-27 · v1.6.0
 
 - 适配 DSH `0.4.0-rc.1`：无需改代码即加载（`plugin_manager` 报 `fiberPhase: active`），宿主要求 `>=0.3.0-rc.1 <0.5.0-0`；`docs/COMPATIBILITY.md` 基线同步到 0.4.0-rc.1 / 插件 1.6.0。
